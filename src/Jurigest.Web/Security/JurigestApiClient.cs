@@ -10,6 +10,7 @@ public sealed class JurigestApiClient
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IHttpContextAccessor _httpContextAccessor;
     private readonly ISesionWebStore _sesionStore;
+    private readonly ISesionWebRenovador _renovador;
 
     // Se conserva el identificador obtenido al crear
     // el scope/circuito de Blazor.
@@ -18,11 +19,13 @@ public sealed class JurigestApiClient
     public JurigestApiClient(
         IHttpClientFactory httpClientFactory,
         IHttpContextAccessor httpContextAccessor,
-        ISesionWebStore sesionStore)
+        ISesionWebStore sesionStore,
+        ISesionWebRenovador renovador)
     {
         _httpClientFactory = httpClientFactory;
         _httpContextAccessor = httpContextAccessor;
         _sesionStore = sesionStore;
+        _renovador = renovador;
 
         httpContextAccessor.HttpContext?
             .Request.Cookies.TryGetValue(
@@ -91,7 +94,7 @@ public sealed class JurigestApiClient
         HttpContent? contenido,
         CancellationToken cancellationToken)
     {
-        var sesion = ObtenerSesion();
+        var sesion = await ObtenerSesionAsync(cancellationToken);
 
         var client =
             _httpClientFactory.CreateClient(
@@ -127,7 +130,8 @@ public sealed class JurigestApiClient
         return response;
     }
 
-    private SesionWeb ObtenerSesion()
+    private async Task<SesionWeb> ObtenerSesionAsync(
+        CancellationToken cancellationToken)
     {
         var identificador =
             ObtenerIdentificadorSesion();
@@ -139,22 +143,14 @@ public sealed class JurigestApiClient
                 "No existe una sesión web.");
         }
 
+        // Renueva el access token si está por vencer (con bloqueo por sesión).
         var sesion =
-            _sesionStore.Obtener(
-                identificador);
+            await _renovador.ObtenerVigenteAsync(
+                identificador,
+                cancellationToken);
 
         if (sesion is null)
         {
-            throw new UnauthorizedAccessException(
-                "La sesión web expiró.");
-        }
-
-        if (sesion.RefreshTokenExpiresAtUtc <=
-            DateTime.UtcNow)
-        {
-            _sesionStore.Eliminar(
-                identificador);
-
             throw new UnauthorizedAccessException(
                 "La sesión web expiró.");
         }

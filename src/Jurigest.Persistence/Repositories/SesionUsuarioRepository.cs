@@ -81,14 +81,39 @@ public sealed class SesionUsuarioRepository
         SesionUsuario sesionNueva,
         CancellationToken cancellationToken)
     {
+        // Primero se revoca la sesión anterior (protegida por el token de concurrencia)
+        // y solo si eso tuvo éxito se crea la nueva. Así ningún proveedor deja una
+        // sesión nueva huérfana cuando otra solicitud ganó la carrera.
+        await using var transaccion =
+            _context.Database.IsRelational()
+                ? await _context.Database.BeginTransactionAsync(cancellationToken)
+                : null;
+
         _context.SesionesUsuario.Update(
             sesionAnterior);
+
+        try
+        {
+            await _context.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException ex)
+        {
+            // Otra solicitud ya usó este refresh token: la rotación no se aplica.
+            foreach (var entrada in ex.Entries)
+                entrada.State = EntityState.Detached;
+
+            throw new InvalidOperationException(
+                "El refresh token ya fue utilizado.", ex);
+        }
 
         await _context.SesionesUsuario.AddAsync(
             sesionNueva,
             cancellationToken);
 
         await _context.SaveChangesAsync(cancellationToken);
+
+        if (transaccion is not null)
+            await transaccion.CommitAsync(cancellationToken);
     }
 
     public async Task RevokeAllActiveAsync(
@@ -96,18 +121,12 @@ public sealed class SesionUsuarioRepository
         DateTime fechaUtc,
         CancellationToken cancellationToken)
     {
-        var sesiones = await _context.SesionesUsuario
-            .Where(sesion =>
+        await RevocarAsync(
+            sesion =>
                 sesion.UsuarioId == usuarioId &&
-                sesion.RevocadaUtc == null)
-            .ToListAsync(cancellationToken);
-
-        foreach (var sesion in sesiones)
-        {
-            sesion.Revocar(fechaUtc);
-        }
-
-        await _context.SaveChangesAsync(cancellationToken);
+                sesion.RevocadaUtc == null,
+            fechaUtc,
+            cancellationToken);
     }
 
     public async Task<int> RevokeAllExceptAsync(
@@ -116,20 +135,47 @@ public sealed class SesionUsuarioRepository
         DateTime fechaUtc,
         CancellationToken cancellationToken)
     {
-        var sesiones = await _context.SesionesUsuario
-            .Where(sesion =>
+        return await RevocarAsync(
+            sesion =>
                 sesion.UsuarioId == usuarioId &&
                 sesion.Id != sesionActualId &&
-                sesion.RevocadaUtc == null)
-            .ToListAsync(cancellationToken);
+                sesion.RevocadaUtc == null,
+            fechaUtc,
+            cancellationToken);
+    }
 
-        foreach (var sesion in sesiones)
+    // Revoca las sesiones activas que cumplen el filtro. Si otra solicitud cambia
+    // alguna al mismo tiempo (por ejemplo, una renovación), se vuelve a consultar.
+    private async Task<int> RevocarAsync(
+        System.Linq.Expressions.Expression<Func<SesionUsuario, bool>> filtro,
+        DateTime fechaUtc,
+        CancellationToken cancellationToken)
+    {
+        const int maximoIntentos = 3;
+
+        for (var intento = 1; ; intento++)
         {
-            sesion.Revocar(fechaUtc);
+            var sesiones = await _context.SesionesUsuario
+                .Where(filtro)
+                .ToListAsync(cancellationToken);
+
+            foreach (var sesion in sesiones)
+            {
+                sesion.Revocar(fechaUtc);
+            }
+
+            try
+            {
+                await _context.SaveChangesAsync(cancellationToken);
+
+                return sesiones.Count;
+            }
+            catch (DbUpdateConcurrencyException ex)
+                when (intento < maximoIntentos)
+            {
+                foreach (var entrada in ex.Entries)
+                    entrada.State = EntityState.Detached;
+            }
         }
-
-        await _context.SaveChangesAsync(cancellationToken);
-
-        return sesiones.Count;
     }
 }

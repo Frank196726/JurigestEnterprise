@@ -29,13 +29,13 @@ Ejecute las migraciones una sola vez antes de habilitar la nueva versión. Use u
 - `GET /health/live`: confirma que el proceso API responde.
 - `GET /health/ready`: confirma conectividad con SQL Server.
 - Inicie sesión y revise `/sistema`.
-- Verifique creación de una causa, diligencia y descarga de un respaldo.
+- Verifique creación de una causa, diligencia y descarga de la exportación judicial.
 
 Los logs se emiten como JSON a la salida estándar. La plataforma debe recolectarlos, conservarlos y generar alertas por respuestas 500, indisponibilidad y fallos reiterados de autenticación.
 
 ## Respaldo y recuperación
 
-El respaldo de `/sistema` es un respaldo lógico judicial para inspección y contingencia. Además, configure respaldos nativos cifrados de SQL Server y del directorio de documentos. Pruebe la recuperación en un ambiente aislado al menos trimestralmente.
+La descarga de `/sistema` es una exportación parcial de datos judiciales para inspección (queda auditada); no reemplaza un respaldo. Configure respaldos nativos cifrados de SQL Server y del directorio de documentos. Pruebe la recuperación en un ambiente aislado al menos trimestralmente.
 
 Procedimiento de recuperación:
 

@@ -12,40 +12,41 @@ public sealed class SesionAuthenticationHandler
     public const string SchemeName =
         "JurigestSession";
 
-    private readonly ISesionWebStore _sesionStore;
+    private readonly ISesionWebRenovador _renovador;
 
     public SesionAuthenticationHandler(
         IOptionsMonitor<AuthenticationSchemeOptions> options,
         ILoggerFactory logger,
         UrlEncoder encoder,
-        ISesionWebStore sesionStore)
+        ISesionWebRenovador renovador)
         : base(
             options,
             logger,
             encoder)
     {
-        _sesionStore = sesionStore;
+        _renovador = renovador;
     }
 
-    protected override Task<AuthenticateResult>
+    protected override async Task<AuthenticateResult>
         HandleAuthenticateAsync()
     {
         if (!Request.Cookies.TryGetValue(
                 SeguridadWebEndpoints.CookieName,
                 out var identificador))
         {
-            return Task.FromResult(
-                AuthenticateResult.NoResult());
+            return AuthenticateResult.NoResult();
         }
 
+        // Renueva el access token (si está por vencer) usando el refresh token.
         var sesion =
-            _sesionStore.Obtener(identificador);
+            await _renovador.ObtenerVigenteAsync(
+                identificador,
+                Context.RequestAborted);
 
-        if (sesion is null || sesion.ExpiresAtUtc <= DateTime.UtcNow || sesion.RefreshTokenExpiresAtUtc <= DateTime.UtcNow)
+        if (sesion is null)
         {
-            return Task.FromResult(
-                AuthenticateResult.Fail(
-                    "La sesión no existe o expiró."));
+            return AuthenticateResult.Fail(
+                "La sesión no existe o expiró.");
         }
 
         var claims = new[]
@@ -85,8 +86,7 @@ public sealed class SesionAuthenticationHandler
                 principal,
                 SchemeName);
 
-        return Task.FromResult(
-            AuthenticateResult.Success(ticket));
+        return AuthenticateResult.Success(ticket);
     }
 
     protected override Task HandleChallengeAsync(

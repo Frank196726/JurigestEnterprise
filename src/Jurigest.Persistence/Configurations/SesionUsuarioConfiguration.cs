@@ -30,7 +30,11 @@ public sealed class SesionUsuarioConfiguration
         builder.Property(x => x.ExpiraUtc)
             .IsRequired();
 
-        builder.Property(x => x.RevocadaUtc);
+        // Token de concurrencia: la revocación solo se aplica si la sesión
+        // seguía activa al leerla, así dos renovaciones simultáneas no crean
+        // dos sesiones válidas a partir del mismo refresh token.
+        builder.Property(x => x.RevocadaUtc)
+            .IsConcurrencyToken();
 
         builder.Property(x => x.ReemplazadaPorId);
 

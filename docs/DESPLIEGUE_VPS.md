@@ -129,7 +129,7 @@ La aplicación no limita la cantidad de usuarios ni cuántos trabajan al mismo t
 - [ ] Los 4 usuarios entran y cambian su contraseña temporal.
 - [ ] Se crea una causa con su primera diligencia, se registra el resultado y aparece el recibo.
 - [ ] Se carga y descarga un documento PDF.
-- [ ] `/sistema` muestra la API y la base de datos operativas, y el respaldo judicial se descarga.
+- [ ] `/sistema` muestra la API y la base de datos operativas, y la exportación judicial se descarga.
 - [ ] Al día siguiente existe un respaldo en `/var/backups/jurigest/sql`.
 
 ## Operación
@@ -169,8 +169,24 @@ Las migraciones de base de datos no se revierten. Antes de volver a una versión
 - Automáticos todos los días a las 02:30: `/var/backups/jurigest/sql` (base) y `/var/backups/jurigest/documentos`.
 - Manual: `sudo jurigest-respaldo`
 - Historial: `/var/log/jurigest-respaldo.log`
+- Cada respaldo de la base se comprueba con `RESTORE VERIFYONLY` antes de comprimirse; se conservan 14 días en el servidor.
 
-Copie los respaldos fuera del servidor periódicamente, por ejemplo a su equipo:
+La exportación de `/sistema` **no** es un respaldo completo (no incluye usuarios, recibos, catálogos ni los archivos de documentos): el respaldo real es el de este script.
+
+#### Copia fuera del servidor y alertas
+
+Edite `/etc/jurigest/respaldo.env` (lo crea el instalador, permisos 600):
+
+```bash
+sudo nano /etc/jurigest/respaldo.env
+# DESTINO_EXTERNO="respaldos@otro-servidor:/srv/jurigest"   copia diaria con rsync sobre SSH
+# ALERTA_URL="https://..."                                  POST JSON {"text": ...} si el respaldo falla
+# ALERTA_CORREO="admin@su-dominio.cl"                       correo si "mail" está instalado
+```
+
+Para `DESTINO_EXTERNO`, root necesita una clave SSH sin frase autorizada en el destino (`sudo ssh-keygen -t ed25519`, luego `sudo ssh-copy-id respaldos@otro-servidor`). Pruebe con `sudo jurigest-respaldo` y revise el historial. Mientras no esté configurado, el historial muestra un AVISO cada día.
+
+Si no tiene otro servidor, copie los respaldos periódicamente a su equipo:
 
 ```powershell
 scp -r admin@IP_DEL_SERVIDOR:/var/backups/jurigest .\respaldos-jurigest

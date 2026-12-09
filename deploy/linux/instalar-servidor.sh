@@ -36,7 +36,7 @@ paso "Actualizando el sistema e instalando paquetes base"
 apt-get update -q
 apt-get upgrade -yq
 apt-get install -yq curl gnupg ca-certificates ufw fail2ban unattended-upgrades \
-    nginx certbot python3-certbot-nginx dnsutils libicu74 tar gzip python3
+    nginx certbot python3-certbot-nginx dnsutils libicu74 tar gzip rsync python3
 
 paso "Zona horaria America/Santiago"
 timedatectl set-timezone America/Santiago
@@ -159,6 +159,18 @@ install -m 750 "$DIR_SCRIPTS/activar-version.sh" /usr/local/sbin/jurigest-activa
 install -m 750 "$DIR_SCRIPTS/crear-administrador.sh" /usr/local/sbin/jurigest-crear-admin
 install -m 750 "$DIR_SCRIPTS/respaldo.sh" /usr/local/sbin/jurigest-respaldo
 install -d -o mssql -g root -m 750 /var/backups/jurigest/sql
+if [ ! -f /etc/jurigest/respaldo.env ]; then
+    install -m 600 /dev/null /etc/jurigest/respaldo.env
+    cat > /etc/jurigest/respaldo.env <<'EOF_RESPALDO'
+# Configuración del respaldo diario (jurigest-respaldo). Deje vacío lo que no use.
+# Copia fuera del servidor con rsync sobre SSH (requiere una clave SSH de root sin frase):
+DESTINO_EXTERNO=""
+# Aviso si el respaldo falla: webhook que recibe un POST JSON {"text": "..."}
+ALERTA_URL=""
+# o correo (requiere el comando "mail" instalado y configurado):
+ALERTA_CORREO=""
+EOF_RESPALDO
+fi
 systemctl daemon-reload
 systemctl enable jurigest-api jurigest-web >/dev/null
 echo "30 2 * * * root /usr/local/sbin/jurigest-respaldo >> /var/log/jurigest-respaldo.log 2>&1" \
@@ -170,7 +182,7 @@ Servidor preparado.
   - Clave de 'sa' de SQL Server: $ARCHIVO_SA (solo root).
   - Configuración: /etc/jurigest/api.env y /etc/jurigest/web.env
   - Documentos: /var/lib/jurigest/documentos
-  - Respaldos diarios (02:30): /var/backups/jurigest
+  - Respaldos diarios (02:30): /var/backups/jurigest (copia externa y alertas: /etc/jurigest/respaldo.env)
 
 Siguiente paso: desde su equipo Windows ejecute
   .\\deploy\\linux\\publicar.ps1 -Servidor usuario@$IP_PUBLICA

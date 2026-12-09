@@ -69,13 +69,20 @@ if (!builder.Environment.IsDevelopment() &&
     throw new InvalidOperationException("Api:BaseUrl debe usar HTTPS en producción.");
 }
 
+builder.Services.AddTransient<IpClienteDelegatingHandler>();
+
+builder.Services.AddSingleton<
+    ISesionWebRenovador,
+    SesionWebRenovador>();
+
 builder.Services.AddHttpClient(
     "JurigestApi",
     client =>
     {
         client.BaseAddress = new Uri(apiBaseUrl);
         client.Timeout = TimeSpan.FromSeconds(30);
-    });
+    })
+    .AddHttpMessageHandler<IpClienteDelegatingHandler>();
 
 var app = builder.Build();
 

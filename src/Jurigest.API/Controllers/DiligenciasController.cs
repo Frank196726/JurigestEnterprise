@@ -78,7 +78,7 @@ public sealed class DiligenciasController : ControllerBase
         CancellationToken cancellationToken)
     {
         var resultado = await _mediator.Send(
-            new ObtenerDiligenciasPorCausaQuery(causaId),
+            new ObtenerDiligenciasPorCausaQuery(causaId, await ObtenerFiltroReceptor()),
             cancellationToken);
 
         return Ok(resultado);
@@ -166,10 +166,30 @@ public sealed class DiligenciasController : ControllerBase
     Guid causaId,
     CancellationToken cancellationToken)
     {
-        var diligencia =
-            await _diligenciaRepository.GetUltimaByCausaAsync(
-                causaId,
-                cancellationToken);
+        var filtro = await ObtenerFiltroReceptor();
+
+        Jurigest.Domain.Judicial.Entities.Diligencia? diligencia;
+
+        if (filtro is null)
+        {
+            diligencia =
+                await _diligenciaRepository.GetUltimaByCausaAsync(
+                    causaId,
+                    cancellationToken);
+        }
+        else
+        {
+            // Un receptor no debe ver diligencias asignadas a otros receptores.
+            var todas =
+                await _diligenciaRepository.GetByCausaIdAsync(
+                    causaId,
+                    cancellationToken);
+
+            diligencia = filtro
+                .FiltrarDiligencias(todas)
+                .OrderByDescending(d => d.FechaCreacion)
+                .FirstOrDefault();
+        }
 
         if (diligencia is null)
         {

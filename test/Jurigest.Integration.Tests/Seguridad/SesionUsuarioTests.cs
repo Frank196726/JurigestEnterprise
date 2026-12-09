@@ -161,4 +161,79 @@ public sealed class SesionUsuarioTests
 
         Assert.Null(auditoria.UsuarioActorId);
     }
+
+    [Fact]
+    public async Task RenovacionesSimultaneas_ConElMismoRefreshToken_EmitenComoMaximoUnaSesion()
+    {
+        await using var factory =
+            new JurigestApiFactory();
+
+        using var client = factory.CreateClient();
+
+        await SeguridadTestHelper
+            .CrearAdministradorAsync(client);
+
+        var login = await SeguridadTestHelper
+            .IniciarSesionAsync(
+                client,
+                SeguridadTestHelper.AdminEmail,
+                SeguridadTestHelper.AdminPassword);
+
+        List<Guid> sesionesPrevias;
+
+        using (var scopePrevio = factory.Services.CreateScope())
+        {
+            sesionesPrevias =
+                await scopePrevio.ServiceProvider
+                    .GetRequiredService<JurigestDbContext>()
+                    .SesionesUsuario
+                    .AsNoTracking()
+                    .Select(s => s.Id)
+                    .ToListAsync();
+        }
+
+        var respuestas = await Task.WhenAll(
+            Enumerable.Range(0, 5).Select(_ =>
+                client.PostAsJsonAsync(
+                    "/api/seguridad/refresh",
+                    new
+                    {
+                        refreshToken = login.RefreshToken
+                    })));
+
+        try
+        {
+            Assert.All(
+                respuestas,
+                r => Assert.True(
+                    r.StatusCode is HttpStatusCode.OK or HttpStatusCode.Unauthorized,
+                    $"Estado inesperado: {r.StatusCode}"));
+
+            Assert.True(
+                respuestas.Count(r => r.StatusCode == HttpStatusCode.OK) <= 1);
+
+            using var scope =
+                factory.Services.CreateScope();
+
+            var context = scope.ServiceProvider
+                .GetRequiredService<JurigestDbContext>();
+
+            // Nunca quedan dos sesiones nuevas activas derivadas del mismo refresh token.
+            var nuevasActivas =
+                await context.SesionesUsuario
+                    .AsNoTracking()
+                    .CountAsync(s =>
+                        !sesionesPrevias.Contains(s.Id) &&
+                        s.RevocadaUtc == null);
+
+            Assert.True(
+                nuevasActivas <= 1,
+                $"Sesiones nuevas activas: {nuevasActivas}");
+        }
+        finally
+        {
+            foreach (var respuesta in respuestas)
+                respuesta.Dispose();
+        }
+    }
 }

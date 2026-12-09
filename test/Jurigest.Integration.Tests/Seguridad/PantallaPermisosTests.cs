@@ -14,6 +14,7 @@ public sealed class PantallaPermisosTests
     [Theory]
     [InlineData("valida")]
     [InlineData("vencida")]
+    [InlineData("refresh-vencido")]
     [InlineData("revocada")]
     [InlineData("sin-permiso")]
     [InlineData("api-caida")]
@@ -35,11 +36,13 @@ public sealed class PantallaPermisosTests
         using var client = web.CreateClient(new() { AllowAutoRedirect = false });
         var store = web.Services.GetRequiredService<ISesionWebStore>();
         var id = store.Crear(new SesionWeb(caso == "revocada" ? "token-invalido" : login.Token, caso == "vencida" ? DateTime.UtcNow.AddMinutes(-5) : DateTime.UtcNow.AddHours(1), login.RefreshToken,
-            DateTime.UtcNow.AddDays(1), login.UsuarioId, "Administrador", SeguridadTestHelper.AdminEmail, "Administrador", "Administrador", false));
+            caso == "refresh-vencido" ? DateTime.UtcNow.AddMinutes(-1) : DateTime.UtcNow.AddDays(1), login.UsuarioId, "Administrador", SeguridadTestHelper.AdminEmail, "Administrador", "Administrador", false));
         client.DefaultRequestHeaders.Add("Cookie", $"{SeguridadWebEndpoints.CookieName}={id}");
         using var response = await client.GetAsync("/permisos");
         var html = await response.Content.ReadAsStringAsync();
-        if (caso is "vencida" or "revocada")
+        // "vencida": el access token venció pero el refresh sigue vigente, así que la Web lo renueva
+        // y la pantalla carga (cae en las comprobaciones finales). Redirige solo si no hay sesión válida.
+        if (caso is "refresh-vencido" or "revocada")
         {
             Assert.Equal(HttpStatusCode.Redirect, response.StatusCode);
             Assert.StartsWith("/login", response.Headers.Location!.OriginalString);

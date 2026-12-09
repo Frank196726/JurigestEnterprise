@@ -1089,6 +1089,7 @@ namespace Jurigest.Persistence.Migrations
                         .HasColumnType("nvarchar(64)");
 
                     b.Property<DateTime?>("RevocadaUtc")
+                        .IsConcurrencyToken()
                         .HasColumnType("datetime2");
 
                     b.Property<string>("UserAgent")
