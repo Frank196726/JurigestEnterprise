@@ -230,6 +230,7 @@ sudo systemctl restart jurigest-api
 
 ## Limitaciones conocidas para la marcha blanca
 
-- **Límite de intentos de inicio de sesión compartido.** La API limita a 5 intentos por minuto por dirección IP. Como todos los inicios de sesión pasan por la Web, la API los ve con la misma IP: si varias personas escriben mal su contraseña en el mismo minuto, las demás deben esperar hasta un minuto. Por el mismo motivo, la auditoría registra la IP del servidor y no la del usuario. Corregirlo requiere un cambio en el código.
 - **Sesiones en memoria.** Reiniciar la Web cierra la sesión de todos.
-- **Respaldos en el mismo servidor.** Si se pierde el servidor, se pierden también; cópielos fuera con regularidad.
+- **Respaldos en el mismo servidor** mientras no configure `DESTINO_EXTERNO` en `/etc/jurigest/respaldo.env`. Si se pierde el servidor, se pierden también.
+
+La Web reenvía a la API la IP real del usuario (`ReverseProxy__ForwardLimit=2` en `api.env`), así que el límite de 5 intentos de inicio de sesión por minuto y la auditoría usan la IP de cada persona. Esto depende de que el dominio de la API apunte a `127.0.0.1` en `/etc/hosts`, como lo deja el instalador.
