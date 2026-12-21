@@ -19,7 +19,7 @@ aviso() { printf '\033[1;33m[aviso] %s\033[0m\n' "$1"; }
 fallar() { printf '\033[1;31m[error] %s\033[0m\n' "$1" >&2; exit 1; }
 
 # Claves alfanuméricas: no rompen la cadena de conexión ni los reemplazos con sed.
-generar_clave() { tr -dc 'A-Za-z0-9' < /dev/urandom | head -c "$1"; }
+generar_clave() { python3 -c 'import secrets,string,sys; print("".join(secrets.choice(string.ascii_letters+string.digits) for _ in range(int(sys.argv[1]))))' "$1"; }
 
 [[ $EUID -eq 0 ]] || fallar "Ejecute el script con sudo."
 [[ -n "$DOMINIO_WEB" && -n "$DOMINIO_API" && -n "$CORREO" ]] ||
@@ -36,7 +36,7 @@ paso "Actualizando el sistema e instalando paquetes base"
 apt-get update -q
 apt-get upgrade -yq
 apt-get install -yq curl gnupg ca-certificates ufw fail2ban unattended-upgrades \
-    nginx certbot python3-certbot-nginx dnsutils libicu74 tar gzip rsync python3
+    nginx certbot python3-certbot-nginx dnsutils libicu74 tar gzip rsync python3 cron
 
 paso "Zona horaria America/Santiago"
 timedatectl set-timezone America/Santiago
@@ -55,7 +55,7 @@ fi
 install -d -o root -g root -m 755 /opt/jurigest /opt/jurigest/releases
 install -d -o jurigest -g jurigest -m 750 /var/lib/jurigest /var/lib/jurigest/documentos
 install -d -o root -g jurigest -m 750 /etc/jurigest
-install -d -o root -g root -m 700 /var/backups/jurigest /var/backups/jurigest/documentos
+install -d -o root -g root -m 700 /var/backups/jurigest/documentos
 
 paso "SQL Server 2025 Express"
 ARCHIVO_SA=/root/.jurigest-sa
@@ -84,7 +84,7 @@ systemctl enable mssql-server >/dev/null
 
 SQLCMD=/opt/mssql-tools18/bin/sqlcmd
 for _ in $(seq 1 30); do
-    "$SQLCMD" -S localhost -U sa -P "$CLAVE_SA" -C -Q "SELECT 1" &>/dev/null && break
+    SQLCMDPASSWORD="$CLAVE_SA" "$SQLCMD" -S localhost -U sa -C -Q "SELECT 1" &>/dev/null && break
     sleep 2
 done
 
@@ -94,23 +94,52 @@ if [[ -f "$ARCHIVO_API" ]]; then
     aviso "$ARCHIVO_API ya existe: se conservan sus claves."
     CLAVE_SQL="$(grep '^ConnectionStrings__DefaultConnection=' "$ARCHIVO_API" | sed -E 's/.*Password=([^;]*).*/\1/')"
 else
-    CLAVE_SQL="$(generar_clave 28)Ap7"
+    # Conservar la clave si la instalación se interrumpe después de crear el login.
+    if [[ ! -f /etc/jurigest/app.pending ]]; then
+        (umask 077; printf '%s' "$(generar_clave 28)Ap7" > /etc/jurigest/app.pending)
+    fi
+    CLAVE_SQL="$(cat /etc/jurigest/app.pending)"
 fi
 
-"$SQLCMD" -S localhost -U sa -P "$CLAVE_SA" -C -b -Q "
+[[ "$CLAVE_SQL" =~ ^[A-Za-z0-9]+$ ]] || fallar "Verifique la clave generada para jurigest_app."
+ARCHIVO_MIG=/etc/jurigest/migrator.key
+if [[ ! -e "$ARCHIVO_MIG" ]]; then
+    (umask 077; printf '%s' "$(generar_clave 40)Mg9" > "$ARCHIVO_MIG")
+fi
+chown root:root "$ARCHIVO_MIG"
+chmod 600 "$ARCHIVO_MIG"
+CLAVE_MIG="$(cat "$ARCHIVO_MIG")"
+[[ "$CLAVE_MIG" =~ ^[A-Za-z0-9]{32,100}$ ]] || fallar "Clave de migraciones no válida."
+SQLCMDPASSWORD="$CLAVE_SA" "$SQLCMD" -S localhost -U sa -C -b <<SQL
 IF DB_ID('JurigestEnterprise') IS NULL
     CREATE DATABASE JurigestEnterprise COLLATE Modern_Spanish_CI_AS;
+GO
 IF SUSER_ID('jurigest_app') IS NULL
     CREATE LOGIN jurigest_app WITH PASSWORD = '$CLAVE_SQL', CHECK_POLICY = ON, DEFAULT_DATABASE = JurigestEnterprise;
-ELSE
-    ALTER LOGIN jurigest_app WITH PASSWORD = '$CLAVE_SQL';
-"
-"$SQLCMD" -S localhost -U sa -P "$CLAVE_SA" -C -b -d JurigestEnterprise -Q "
+IF SUSER_ID('jurigest_migrator') IS NULL
+    CREATE LOGIN jurigest_migrator WITH PASSWORD = '$CLAVE_MIG', CHECK_POLICY = ON, DEFAULT_DATABASE = JurigestEnterprise;
+SQL
+for usuario in jurigest_app jurigest_migrator; do
+    clave="$CLAVE_SQL"
+    if [[ "$usuario" == jurigest_migrator ]]; then clave="$CLAVE_MIG"; fi
+    SQLCMDPASSWORD="$clave" "$SQLCMD" -S localhost -U "$usuario" -C -b -d master -Q "SELECT 1" >/dev/null ||
+        fallar "No se pudo validar $usuario. Revise las claves antes de continuar."
+done
+SQLCMDPASSWORD="$CLAVE_SA" "$SQLCMD" -S localhost -U sa -C -b -d JurigestEnterprise <<'SQL'
+SET XACT_ABORT ON;
+BEGIN TRANSACTION;
 IF USER_ID('jurigest_app') IS NULL CREATE USER jurigest_app FOR LOGIN jurigest_app;
-ALTER ROLE db_owner ADD MEMBER jurigest_app;
-"
+IF USER_ID('jurigest_migrator') IS NULL CREATE USER jurigest_migrator FOR LOGIN jurigest_migrator;
+IF IS_ROLEMEMBER('db_owner','jurigest_migrator') = 0 ALTER ROLE db_owner ADD MEMBER jurigest_migrator;
+IF IS_ROLEMEMBER('db_owner','jurigest_app') = 1 ALTER ROLE db_owner DROP MEMBER jurigest_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON SCHEMA::dbo TO jurigest_app;
+IF OBJECT_ID(N'dbo.__EFMigrationsHistory', N'U') IS NOT NULL
+    DENY INSERT, UPDATE, DELETE ON dbo.__EFMigrationsHistory TO jurigest_app;
+COMMIT;
+SQL
 
 paso "Variables de entorno de la API y la Web"
+umask 077
 if [[ ! -f "$ARCHIVO_API" ]]; then
     sed -e "s|__DOMINIO_WEB__|$DOMINIO_WEB|g" -e "s|__DOMINIO_API__|$DOMINIO_API|g" \
         -e "s|__CLAVE_SQL__|$CLAVE_SQL|g" -e "s|__CLAVE_JWT__|$(generar_clave 96)|g" \
@@ -120,8 +149,10 @@ if [[ ! -f /etc/jurigest/web.env ]]; then
     sed -e "s|__DOMINIO_WEB__|$DOMINIO_WEB|g" -e "s|__DOMINIO_API__|$DOMINIO_API|g" \
         "$DIR_SCRIPTS/web.env.plantilla" > /etc/jurigest/web.env
 fi
-chown root:jurigest /etc/jurigest/*.env
-chmod 640 /etc/jurigest/*.env
+chown root:jurigest /etc/jurigest/api.env /etc/jurigest/web.env
+chmod 640 /etc/jurigest/api.env /etc/jurigest/web.env
+rm -f /etc/jurigest/app.pending
+umask 022
 
 # La Web llama a la API por HTTPS; así esa llamada no sale a Internet.
 grep -qE "^127\.0\.0\.1\s+$DOMINIO_API\b" /etc/hosts || echo "127.0.0.1 $DOMINIO_API" >> /etc/hosts
@@ -158,7 +189,10 @@ install -m 644 "$DIR_SCRIPTS/jurigest-web.service" /etc/systemd/system/jurigest-
 install -m 750 "$DIR_SCRIPTS/activar-version.sh" /usr/local/sbin/jurigest-activar
 install -m 750 "$DIR_SCRIPTS/crear-administrador.sh" /usr/local/sbin/jurigest-crear-admin
 install -m 750 "$DIR_SCRIPTS/respaldo.sh" /usr/local/sbin/jurigest-respaldo
-install -d -o mssql -g root -m 750 /var/backups/jurigest/sql
+# Solo permiso de paso para el grupo de SQL Server. Documentos sigue en 0700.
+install -d -o root -g "$(id -gn mssql)" -m 710 /var/backups/jurigest
+install -d -o mssql -g root -m 700 /var/backups/jurigest/sql
+runuser -u mssql -- test -x /var/backups/jurigest/sql && runuser -u mssql -- test -w /var/backups/jurigest/sql || fallar "SQL Server no puede escribir sus respaldos."
 if [ ! -f /etc/jurigest/respaldo.env ]; then
     install -m 600 /dev/null /etc/jurigest/respaldo.env
     cat > /etc/jurigest/respaldo.env <<'EOF_RESPALDO'
@@ -171,6 +205,9 @@ ALERTA_URL=""
 ALERTA_CORREO=""
 EOF_RESPALDO
 fi
+chown root:root /etc/jurigest/respaldo.env
+chmod 600 /etc/jurigest/respaldo.env
+systemctl enable --now cron
 systemctl daemon-reload
 systemctl enable jurigest-api jurigest-web >/dev/null
 echo "30 2 * * * root /usr/local/sbin/jurigest-respaldo >> /var/log/jurigest-respaldo.log 2>&1" \
@@ -185,7 +222,7 @@ Servidor preparado.
   - Respaldos diarios (02:30): /var/backups/jurigest (copia externa y alertas: /etc/jurigest/respaldo.env)
 
 Siguiente paso: desde su equipo Windows ejecute
-  .\\deploy\\linux\\publicar.ps1 -Servidor usuario@$IP_PUBLICA
+  powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\\deploy\\linux\\publicar.ps1 -Servidor usuario@$IP_PUBLICA
 y luego, en el servidor:
   sudo jurigest-crear-admin
 EOF

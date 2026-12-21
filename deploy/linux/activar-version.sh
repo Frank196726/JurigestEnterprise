@@ -26,8 +26,9 @@ DOMINIO_WEB="$(leer_env /etc/jurigest/web.env AllowedHosts)"
 ANTERIOR="$(readlink -f "$ACTUAL" 2>/dev/null || true)"
 
 paso "Descomprimiendo $VERSION"
-rm -rf "$DESTINO"
-mkdir -p "$DESTINO"
+[[ "$VERSION" =~ ^jurigest-[a-zA-Z0-9-]+$ ]] || fallar "Nombre de paquete inválido."
+[[ -s /etc/jurigest/migrator.key ]] || fallar "Actualice el instalador antes de publicar."
+mkdir "$DESTINO" || fallar "La versión ya existe. Genere un paquete nuevo."
 tar -xzf "$PAQUETE" -C "$DESTINO"
 [[ -f "$DESTINO/api/Jurigest.API" && -f "$DESTINO/web/Jurigest.Web" && -f "$DESTINO/efbundle" ]] ||
     fallar "El paquete no contiene api/, web/ y efbundle."
@@ -37,14 +38,23 @@ chown -R root:jurigest "$DESTINO"
 chmod -R o-rwx "$DESTINO"
 
 paso "Aplicando migraciones de base de datos"
-CONEXION="$(leer_env /etc/jurigest/api.env ConnectionStrings__DefaultConnection)"
-"$DESTINO/efbundle" --connection "$CONEXION"
+CLAVE_MIG="$(cat /etc/jurigest/migrator.key)"
+[[ "$CLAVE_MIG" =~ ^[A-Za-z0-9]{32,100}$ ]] || fallar "Clave de migraciones no válida."
+# La factoría de EF lee esta variable solo durante la migración.
+JURIGEST_MIGRATION_CONNECTION="Server=localhost;Database=JurigestEnterprise;User Id=jurigest_migrator;Password=$CLAVE_MIG;Encrypt=True;TrustServerCertificate=True" \
+    "$DESTINO/efbundle"
+SQLCMDPASSWORD="$CLAVE_MIG" /opt/mssql-tools18/bin/sqlcmd -S localhost -C -b \
+    -U jurigest_migrator -d JurigestEnterprise -Q "
+    DENY INSERT, UPDATE, DELETE ON dbo.__EFMigrationsHistory TO jurigest_app;
+    IF IS_ROLEMEMBER('db_owner','jurigest_app') <> 0
+        THROW 51001, 'La cuenta de la API no debe ser db_owner.', 1;"
+unset CLAVE_MIG
 
 comprobar() {
     local puerto="$1" ruta="$2" dominio="$3"
     for _ in $(seq 1 30); do
-        if curl -fsS -o /dev/null -H "Host: $dominio" -H "X-Forwarded-Proto: https" \
-            "http://127.0.0.1:$puerto$ruta"; then
+        if [[ "$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' -H "Host: $dominio" -H "X-Forwarded-Proto: https" \
+            "http://127.0.0.1:$puerto$ruta")" == 200 ]]; then
             return 0
         fi
         sleep 2
@@ -53,11 +63,11 @@ comprobar() {
 }
 
 activar() {
-    ln -sfn "$1" "$ACTUAL.nuevo"
-    mv -T "$ACTUAL.nuevo" "$ACTUAL"
-    systemctl restart jurigest-api
+    ln -sfn "$1" "$ACTUAL.nuevo" || return 1
+    mv -T "$ACTUAL.nuevo" "$ACTUAL" || return 1
+    systemctl restart jurigest-api || return 1
     comprobar 5000 /health/ready "$DOMINIO_API" || return 1
-    systemctl restart jurigest-web
+    systemctl restart jurigest-web || return 1
     comprobar 5001 /login "$DOMINIO_WEB" || return 1
 }
 

@@ -81,7 +81,7 @@ sudo ./instalar-servidor.sh jurigest.su-dominio.cl api.su-dominio.cl su-correo@s
 Tarda entre 5 y 10 minutos. El script:
 
 1. Actualiza Ubuntu y activa el firewall, fail2ban y las actualizaciones automáticas.
-2. Instala SQL Server 2025 Express, crea la base `JurigestEnterprise` y un usuario `jurigest_app` con clave aleatoria.
+2. Instala SQL Server 2025 Express, crea la base `JurigestEnterprise` y dos cuentas con claves diferentes. La API usa `jurigest_app` para leer y escribir datos. Solo `jurigest_migrator` recibe `db_owner` para aplicar migraciones. Su clave está en `/etc/jurigest/migrator.key` con acceso exclusivo de root.
 3. Genera `/etc/jurigest/api.env` y `/etc/jurigest/web.env` con claves nuevas (JWT de 96 caracteres, clave de SQL).
 4. Configura Nginx y pide los certificados HTTPS. Si el DNS todavía no apunta al servidor, se salta este paso y muestra el comando para hacerlo después.
 5. Registra los servicios `jurigest-api` y `jurigest-web` y el respaldo diario.
@@ -90,10 +90,18 @@ Se puede volver a ejecutar sin perder claves ni datos.
 
 ## Paso 3 · Publicar la aplicación (desde Windows)
 
-En la raíz del repositorio, con la rama que quiera publicar:
+En servidores existentes, actualice primero los scripts del paso 2 con los mismos dominios y conserve las claves. Haga un respaldo y compruebe que se pueda restaurar antes de migrar. Use el instalador y el paquete de la misma versión.
+
+Desde la raíz del repositorio, ejecute primero la prueba local. La opción RemoteSigned solo se aplica al proceso indicado. La compilación usa archivos versionados en una carpeta temporal y permite mantener abierta la API local.
 
 ```powershell
-.\deploy\linux\publicar.ps1 -Servidor admin@IP_DEL_SERVIDOR
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\deploy\linux\publicar.ps1 -SoloEmpaquetar
+```
+
+Antes de subir, revise el destino SSH y el estado de Git. Se recomienda confirmar los cambios de src. Si hay cambios locales, el nombre del paquete incluye la marca `local`. Los archivos sin seguimiento quedan fuera.
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\deploy\linux\publicar.ps1 -Servidor admin@IP_DEL_SERVIDOR
 ```
 
 El script compila la API y la Web para Linux, genera el ejecutable de migraciones, sube un paquete (unos 170 MB) y en el servidor ejecuta `jurigest-activar`, que:
@@ -167,7 +175,8 @@ Las migraciones de base de datos no se revierten. Antes de volver a una versión
 ### Respaldos
 
 - Automáticos todos los días a las 02:30: `/var/backups/jurigest/sql` (base) y `/var/backups/jurigest/documentos`.
-- Manual: `sudo jurigest-respaldo`
+- Manual: `sudo jurigest-respaldo`. Ejecútelo tras instalar y confirme que existen el archivo SQL y el de documentos. Verifique también la restauración en un entorno separado.
+- El directorio padre es de root con modo 0710 y grupo primario de mssql. El subdirectorio sql pertenece a mssql y documentos a root, ambos con modo 0700. Compruebe los permisos con `sudo -u mssql test -w /var/backups/jurigest/sql`.
 - Historial: `/var/log/jurigest-respaldo.log`
 - Cada respaldo de la base se comprueba con `RESTORE VERIFYONLY` antes de comprimirse; se conservan 14 días en el servidor.
 

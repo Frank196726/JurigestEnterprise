@@ -20,7 +20,7 @@ dotnet publish src/Jurigest.Web/Jurigest.Web.csproj -c Release -o build/web
 dotnet ef database update --project src/Jurigest.Persistence --startup-project src/Jurigest.API --configuration Release --connection "<cadena de conexión de producción>"
 ```
 
-`--connection` es obligatorio: sin él, `dotnet ef` usa la cadena fija de `JurigestDbContextFactory` (`localhost\SQLEXPRESS`) y migra la base local en vez de la de producción.
+En el VPS, el activador proporciona `JURIGEST_MIGRATION_CONNECTION` únicamente al proceso de migración con la cuenta `jurigest_migrator`. No configure esa variable en la API ni en la Web. Para el comando manual anterior sin esa variable, `--connection` es obligatorio: sin él, `dotnet ef` usa la cadena fija de `JurigestDbContextFactory` (`localhost\SQLEXPRESS`) y migra la base local en vez de la de producción.
 
 Ejecute las migraciones una sola vez antes de habilitar la nueva versión. Use una identidad de servicio sin permisos administrativos del sistema operativo.
 

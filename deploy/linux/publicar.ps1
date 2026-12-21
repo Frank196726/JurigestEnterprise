@@ -1,80 +1,60 @@
-﻿<#
-.SYNOPSIS
-    Compila Jurigest para Linux, lo sube al servidor y activa la nueva versión.
-
-.EXAMPLE
-    .\deploy\linux\publicar.ps1 -Servidor usuario@203.0.113.10
-
-.EXAMPLE
-    # Solo genera el paquete, sin subirlo.
-    .\deploy\linux\publicar.ps1 -SoloEmpaquetar
-
-.NOTES
-    Requiere .NET SDK 10, dotnet-ef 10 y el cliente OpenSSH de Windows (ssh, scp).
-    El servidor debe estar preparado con instalar-servidor.sh.
-#>
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName='Local')]
 param(
+    [Parameter(Mandatory,ParameterSetName='Remoto')]
+    [ValidatePattern('^[a-zA-Z0-9_][a-zA-Z0-9_.-]*(@[a-zA-Z0-9][a-zA-Z0-9.-]*)?$')]
     [string] $Servidor,
+    [Parameter(ParameterSetName='Local')]
     [switch] $SoloEmpaquetar
 )
-
 $ErrorActionPreference = 'Stop'
-
-function Paso([string] $texto) { Write-Host "`n==> $texto" -ForegroundColor Cyan }
-
-function Ejecutar([string] $comando, [string[]] $argumentos) {
-    & $comando @argumentos
-    if ($LASTEXITCODE -ne 0) { throw "Falló: $comando $($argumentos -join ' ')" }
+function Invoke-Checked([string] $Tool, [string[]] $Arguments) {
+    & $Tool @Arguments
+    if ($LASTEXITCODE -ne 0) { throw "Error de $Tool ($LASTEXITCODE)" }
 }
-
-if (-not $SoloEmpaquetar -and -not $Servidor) {
-    throw 'Indique -Servidor usuario@ip-o-dominio, o use -SoloEmpaquetar.'
-}
-
+if (!$Servidor -and !$SoloEmpaquetar) { throw 'Indique -SoloEmpaquetar o -Servidor usuario@host.' }
 $raiz = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-Set-Location $raiz
-
-$cambios = git status --porcelain -- src
-if ($cambios) {
-    Write-Warning 'Hay cambios sin commit en src/. Se publicará el código tal como está en su equipo.'
+$uid = [guid]::NewGuid().ToString('N')
+$temp = Join-Path $env:TEMP "jurigest-build-$uid"
+Push-Location $raiz
+try {
+    $commit = Invoke-Checked git @('rev-parse','--short','HEAD')
+    $dirty = Invoke-Checked git @('status','--porcelain','--','src')
+    if ($dirty) {
+        Write-Warning 'Se incluyen los cambios locales de archivos versionados de src. Los archivos sin seguimiento quedan fuera.'
+        $commit = "$commit-local"
+    }
+    $version = "jurigest-$(Get-Date -Format 'yyyyMMdd-HHmmss')-$commit-$($uid.Substring(0,8))"
+    $paquete = Join-Path $env:TEMP "$version.tar.gz"
+    $out = Join-Path $temp 'out'
+    $null = New-Item -ItemType Directory -Path $temp
+    # Solo fuentes versionadas. No copiar bin, obj, documentos locales ni secretos de usuario.
+    $files = Invoke-Checked git @('-c','core.quotepath=false','ls-files','--','src','.editorconfig','global.json','Directory.Build.*','Directory.Packages.props')
+    foreach ($path in $files) {
+        $target = Join-Path $temp $path
+        $null = [IO.Directory]::CreateDirectory((Split-Path $target))
+        Copy-Item -LiteralPath $path -Destination $target
+    }
+    Set-Location $temp
+    foreach ($name in 'API','Web') {
+        $dest = Join-Path $out $name.ToLowerInvariant()
+        Invoke-Checked dotnet @('publish',"src/Jurigest.$name/Jurigest.$name.csproj",'-c','Release','-r','linux-x64','--self-contained','true','-o',$dest)
+        $dev = Join-Path $dest 'appsettings.Development.json'
+        if (Test-Path -LiteralPath $dev) { Remove-Item -LiteralPath $dev }
+    }
+    Invoke-Checked dotnet @('ef','migrations','bundle','--project','src/Jurigest.Persistence','--startup-project','src/Jurigest.API','--configuration','Release','--target-runtime','linux-x64','--self-contained','--output',(Join-Path $out 'efbundle'))
+    foreach ($path in 'api/Jurigest.API','web/Jurigest.Web','efbundle') {
+        if (!(Test-Path -LiteralPath (Join-Path $out $path) -PathType Leaf)) { throw "Falta $path" }
+    }
+    Invoke-Checked tar @('-czf',$paquete,'-C',$out,'.')
+    Write-Host "Paquete: $paquete"
+    if ($Servidor) {
+        Invoke-Checked scp @($paquete,"${Servidor}:/tmp/")
+        Invoke-Checked ssh @('-t',$Servidor,"sudo jurigest-activar /tmp/$version.tar.gz")
+        Remove-Item -LiteralPath $paquete
+    }
+} finally {
+    Pop-Location
+    if ((Test-Path -LiteralPath $temp) -and ((Resolve-Path -LiteralPath $temp).Path -eq (Join-Path $env:TEMP "jurigest-build-$uid"))) {
+        Remove-Item -LiteralPath $temp -Recurse -Force
+    }
 }
-
-$commit = (git rev-parse --short HEAD).Trim()
-$version = "jurigest-$(Get-Date -Format 'yyyyMMdd-HHmmss')-$commit"
-$trabajo = Join-Path $env:TEMP $version
-$paquete = Join-Path $env:TEMP "$version.tar.gz"
-
-Paso "Compilando la API para Linux ($version)"
-Ejecutar dotnet @('publish', 'src/Jurigest.API/Jurigest.API.csproj', '-c', 'Release', '-r', 'linux-x64',
-    '--self-contained', 'true', '-o', (Join-Path $trabajo 'api'))
-
-Paso 'Compilando la Web para Linux'
-Ejecutar dotnet @('publish', 'src/Jurigest.Web/Jurigest.Web.csproj', '-c', 'Release', '-r', 'linux-x64',
-    '--self-contained', 'true', '-o', (Join-Path $trabajo 'web'))
-
-Paso 'Generando el ejecutable de migraciones'
-Ejecutar dotnet @('ef', 'migrations', 'bundle', '--project', 'src/Jurigest.Persistence',
-    '--startup-project', 'src/Jurigest.API', '--configuration', 'Release', '--target-runtime', 'linux-x64',
-    '--self-contained', '--force', '--output', (Join-Path $trabajo 'efbundle'))
-
-# Los ajustes de desarrollo no deben llegar al servidor.
-Get-ChildItem $trabajo -Recurse -Filter 'appsettings.Development.json' | Remove-Item
-
-Paso 'Empaquetando'
-if (Test-Path $paquete) { Remove-Item $paquete }
-Ejecutar tar @('-czf', $paquete, '-C', $trabajo, '.')
-Remove-Item $trabajo -Recurse -Force
-$tamano = [math]::Round((Get-Item $paquete).Length / 1MB, 1)
-Write-Host "Paquete: $paquete ($tamano MB)"
-
-if ($SoloEmpaquetar) { return }
-
-Paso "Subiendo a $Servidor"
-Ejecutar scp @($paquete, "${Servidor}:/tmp/")
-
-Paso 'Activando en el servidor'
-Ejecutar ssh @('-t', $Servidor, "sudo jurigest-activar /tmp/$version.tar.gz")
-
-Remove-Item $paquete
-Write-Host "`nPublicación terminada." -ForegroundColor Green

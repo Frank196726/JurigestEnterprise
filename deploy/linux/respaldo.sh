@@ -7,6 +7,7 @@
 #   ALERTA_URL="https://..."                                      # webhook que recibe un POST si el respaldo falla
 #   ALERTA_CORREO="admin@dominio"                                 # alternativa: correo vía "mail" si está instalado
 set -euo pipefail
+umask 077
 
 DIAS=14
 FECHA="$(date +%Y%m%d-%H%M%S)"
@@ -32,16 +33,16 @@ alertar() {
 }
 trap alertar ERR
 
-SQLCMD=(/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$(cat /root/.jurigest-sa)" -C -b)
+SQLCMD=(/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b)
 
 PASO="respaldo de la base de datos"
-"${SQLCMD[@]}" -Q \
+SQLCMDPASSWORD="$(cat /root/.jurigest-sa)" "${SQLCMD[@]}" -Q \
     "BACKUP DATABASE [JurigestEnterprise] TO DISK = N'$ARCHIVO_SQL' WITH CHECKSUM, INIT;"
 
 # Comprueba que el .bak sea legible y su checksum válido antes de comprimirlo.
 # No sustituye una restauración de prueba (ver más abajo).
 PASO="verificación del respaldo (RESTORE VERIFYONLY)"
-"${SQLCMD[@]}" -Q \
+SQLCMDPASSWORD="$(cat /root/.jurigest-sa)" "${SQLCMD[@]}" -Q \
     "RESTORE VERIFYONLY FROM DISK = N'$ARCHIVO_SQL' WITH CHECKSUM;"
 
 PASO="compresión del respaldo de la base"
