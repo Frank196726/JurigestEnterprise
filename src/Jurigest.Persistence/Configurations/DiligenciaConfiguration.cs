@@ -13,6 +13,11 @@ public sealed class DiligenciaConfiguration : IEntityTypeConfiguration<Diligenci
 
         builder.HasKey(x => x.Id);
 
+        // Conservar los datos históricos sin exponerlos en los contratos de la API.
+        builder.Property<string>("NombreNotificado").HasMaxLength(200).IsRequired(false);
+        builder.Property<Guid?>("PersonaNotificadaId");
+        builder.Property<string>("RutNotificado").HasMaxLength(20).IsRequired(false);
+
         builder.Property(x => x.Descripcion)
             .IsRequired();
 
