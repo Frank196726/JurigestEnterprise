@@ -3,6 +3,7 @@ using Jurigest.Application.Abstractions.Persistence;
 using Jurigest.Application.Abstractions.Security;
 using Jurigest.Domain.Seguridad.Entities;
 using MediatR;
+using Microsoft.Extensions.Logging;
 
 namespace Jurigest.Application.Seguridad.Commands.SolicitarRecuperacionPassword;
 
@@ -28,18 +29,23 @@ public sealed class SolicitarRecuperacionPasswordHandler
     private readonly IRecuperacionPasswordNotifier
         _notifier;
 
+    private readonly ILogger<SolicitarRecuperacionPasswordHandler>
+        _logger;
+
     public SolicitarRecuperacionPasswordHandler(
         IUsuarioRepository usuarioRepository,
         ITokenRecuperacionPasswordRepository tokenRepository,
         ITokenRecuperacionPasswordService tokenService,
         IAuditoriaSeguridadRepository auditoriaRepository,
-        IRecuperacionPasswordNotifier notifier)
+        IRecuperacionPasswordNotifier notifier,
+        ILogger<SolicitarRecuperacionPasswordHandler> logger)
     {
         _usuarioRepository = usuarioRepository;
         _tokenRepository = tokenRepository;
         _tokenService = tokenService;
         _auditoriaRepository = auditoriaRepository;
         _notifier = notifier;
+        _logger = logger;
     }
 
     public async Task<SolicitarRecuperacionPasswordResponse?>
@@ -89,11 +95,24 @@ public sealed class SolicitarRecuperacionPasswordHandler
             auditoria,
             cancellationToken);
 
-        await _notifier.EnviarAsync(
-            usuario.Email,
-            tokenOriginal,
-            expiraUtc,
-            cancellationToken);
+        try
+        {
+            await _notifier.EnviarAsync(
+                usuario.Email,
+                tokenOriginal,
+                expiraUtc,
+                cancellationToken);
+        }
+        catch (Exception ex)
+            when (ex is not OperationCanceledException)
+        {
+            // Un fallo de SMTP no debe distinguir cuentas existentes de inexistentes:
+            // se registra y la respuesta HTTP sigue siendo la misma.
+            _logger.LogError(
+                ex,
+                "No se pudo enviar el correo de recuperación al usuario {UsuarioId}.",
+                usuario.Id);
+        }
 
         return new SolicitarRecuperacionPasswordResponse(
             tokenOriginal,

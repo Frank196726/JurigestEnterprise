@@ -24,6 +24,10 @@ public sealed class ObtenerDiligenciasPorCausaHandler
             request.CausaId,
             cancellationToken);
 
+        // Un receptor solo ve las diligencias propias (o sin asignar) de la causa.
+        if (request.Receptores is not null)
+            diligencias = request.Receptores.FiltrarDiligencias(diligencias);
+
         return diligencias
             .Select(d => new ObtenerDiligenciasPorCausaResponse(
                 d.Id,

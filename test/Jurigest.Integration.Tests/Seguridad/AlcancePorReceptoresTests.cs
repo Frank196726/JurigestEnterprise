@@ -30,10 +30,11 @@ public sealed class AlcancePorReceptoresTests
         var diligenciaUno = await AgregarDiligenciaAsync(client, admin.Token, causaUno, "Receptor Uno");
         await AgregarDiligenciaAsync(client, admin.Token, causaDos, "Receptor Dos");
         var diligenciaTres = await AgregarDiligenciaAsync(client, admin.Token, causaTres, "Receptor Tres");
-        // Causa compartida: su primera diligencia es de un receptor ajeno y la segunda, de uno propio.
+        // Causa compartida: diligencias de un receptor ajeno antes y después de una propia.
         var causaCompartida = await CrearCausaAsync(client, admin.Token, "C-MUL-005-2026");
         await AgregarDiligenciaAsync(client, admin.Token, causaCompartida, "Receptor Tres");
-        await AgregarDiligenciaAsync(client, admin.Token, causaCompartida, "Receptor Uno");
+        var diligenciaCompartidaPropia = await AgregarDiligenciaAsync(client, admin.Token, causaCompartida, "Receptor Uno");
+        await AgregarDiligenciaAsync(client, admin.Token, causaCompartida, "Receptor Tres");
 
         // Sin receptores asociados no se puede crear el usuario.
         using var sinReceptor = await SeguridadTestHelper.EnviarAutorizadoAsync(
@@ -67,6 +68,26 @@ public sealed class AlcancePorReceptoresTests
         using var diligenciasAjenas = await SeguridadTestHelper.EnviarAutorizadoAsync(
             client, HttpMethod.Get, $"/api/Diligencias/causa/{causaTres}", usuario.Token);
         Assert.Equal(HttpStatusCode.NotFound, diligenciasAjenas.StatusCode);
+
+        // En una causa compartida solo ve sus propias diligencias, también como "última".
+        using var diligenciasCompartida = await SeguridadTestHelper.EnviarAutorizadoAsync(
+            client, HttpMethod.Get, $"/api/Diligencias/causa/{causaCompartida}", usuario.Token);
+        Assert.Equal(HttpStatusCode.OK, diligenciasCompartida.StatusCode);
+        Assert.Equal(
+            [diligenciaCompartidaPropia],
+            (await diligenciasCompartida.Content.ReadFromJsonAsync<JsonElement>())
+                .EnumerateArray().Select(x => x.GetProperty("id").GetGuid()).ToArray());
+        using var ultimaCompartida = await SeguridadTestHelper.EnviarAutorizadoAsync(
+            client, HttpMethod.Get, $"/api/Diligencias/causa/{causaCompartida}/ultima", usuario.Token);
+        Assert.Equal(HttpStatusCode.OK, ultimaCompartida.StatusCode);
+        Assert.Equal(
+            diligenciaCompartidaPropia,
+            (await ultimaCompartida.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid());
+        using var ultimaAdmin = await SeguridadTestHelper.EnviarAutorizadoAsync(
+            client, HttpMethod.Get, $"/api/Diligencias/causa/{causaCompartida}/ultima", admin.Token);
+        Assert.NotEqual(
+            diligenciaCompartidaPropia,
+            (await ultimaAdmin.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetGuid());
 
         // El catálogo solo ofrece sus receptores y no puede asignar uno ajeno.
         using var catalogo = await SeguridadTestHelper.EnviarAutorizadoAsync(

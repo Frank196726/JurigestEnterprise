@@ -113,10 +113,19 @@ public sealed class RenovarSesionHandler
             fechaUtc,
             sesionNueva.Id);
 
-        await _sesionRepository.RotateAsync(
-            sesionAnterior,
-            sesionNueva,
-            cancellationToken);
+        try
+        {
+            await _sesionRepository.RotateAsync(
+                sesionAnterior,
+                sesionNueva,
+                cancellationToken);
+        }
+        catch (InvalidOperationException)
+        {
+            // Una solicitud concurrente ya renovó esta sesión con el mismo
+            // refresh token: esta pierde la carrera y no emite tokens nuevos.
+            return null;
+        }
 
         var accessToken =
             _tokenService.CrearToken(

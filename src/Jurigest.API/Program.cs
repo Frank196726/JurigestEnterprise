@@ -25,9 +25,16 @@ builder.WebHost.ConfigureKestrel(options =>
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
-    options.ForwardLimit = 1;
+    // Si la Web llama a la API a través del proxy, la cadena es «cliente, servidor Web»:
+    // configurar ReverseProxy:ForwardLimit=2 y ReverseProxy:KnownProxies con la IP de la Web.
+    options.ForwardLimit = builder.Configuration.GetValue("ReverseProxy:ForwardLimit", 1);
     var proxy = builder.Configuration["ReverseProxy:KnownProxy"];
     if (IPAddress.TryParse(proxy, out var address)) options.KnownProxies.Add(address);
+    foreach (var extra in (builder.Configuration["ReverseProxy:KnownProxies"] ?? string.Empty)
+        .Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+    {
+        if (IPAddress.TryParse(extra, out var adicional)) options.KnownProxies.Add(adicional);
+    }
 });
 
 builder.Services.AddHsts(options =>

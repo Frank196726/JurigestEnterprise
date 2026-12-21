@@ -534,16 +534,20 @@ public sealed class SeguridadController : ControllerBase
     {
         if (!Guid.TryParse(User.FindFirst(ClaimTypes.NameIdentifier)?.Value ?? User.FindFirst("sub")?.Value, out var actorId))
             return Unauthorized();
+        if (request is null || string.IsNullOrWhiteSpace(request.Email))
+            return BadRequest(new { mensaje = "Debe indicar los datos del usuario." });
         var usuario = await repository.GetByIdAsync(id, cancellationToken);
         if (usuario is null) return NotFound(new { mensaje = "El usuario no existe." });
         try
         {
             var rut = Jurigest.Domain.Judicial.RutChileno.Normalizar(request.Rut);
-            var correo = request.Email?.Trim().ToLowerInvariant();
-            var usuarios = await repository.GetAllAsync(cancellationToken);
-            if (usuarios.Any(x => x.Id != id && x.Email == correo))
+            var correo = request.Email.Trim().ToLowerInvariant();
+            // Solo se consulta la unicidad de lo que cambia (sin cargar toda la tabla).
+            if (usuario.Email != correo &&
+                await repository.ExistsByEmailAsync(correo, cancellationToken))
                 return Conflict(new { mensaje = "Ya existe un usuario con ese correo." });
-            if (rut is not null && usuarios.Any(x => x.Id != id && x.Rut == rut))
+            if (rut is not null && usuario.Rut != rut &&
+                await repository.ExistsByRutAsync(rut, cancellationToken))
                 return Conflict(new { mensaje = "Ya existe un usuario con ese RUT." });
             // Sin ReceptorIds se conservan los receptores actuales (clientes anteriores a la asociación).
             List<Guid>? receptorIds = null;
@@ -555,7 +559,7 @@ public sealed class SeguridadController : ControllerBase
                     request.ReceptorIds, receptores, cancellationToken, actuales);
             }
             usuario.ActualizarDatosPersonales(request.Rut, request.Telefono, request.Direccion, request.NumeroOficina);
-            usuario.ActualizarIdentidad(request.Nombre, request.Email!);
+            usuario.ActualizarIdentidad(request.Nombre, request.Email);
             if (receptorIds is null) await repository.UpdateAsync(usuario, cancellationToken);
             else await repository.UpdateAsync(usuario, receptorIds, cancellationToken);
             await auditoria.AddAsync(new Jurigest.Domain.Seguridad.Entities.AuditoriaSeguridad(

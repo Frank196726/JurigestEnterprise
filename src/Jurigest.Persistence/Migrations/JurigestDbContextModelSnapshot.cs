@@ -595,6 +595,17 @@ namespace Jurigest.Persistence.Migrations
                     b.Property<string>("Observaciones")
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<string>("NombreNotificado")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<Guid?>("PersonaNotificadaId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("RutNotificado")
+                        .HasMaxLength(20)
+                        .HasColumnType("nvarchar(20)");
+
                     b.Property<string>("ReceptorJudicial")
                         .HasColumnType("nvarchar(max)");
 
@@ -1089,6 +1100,7 @@ namespace Jurigest.Persistence.Migrations
                         .HasColumnType("nvarchar(64)");
 
                     b.Property<DateTime?>("RevocadaUtc")
+                        .IsConcurrencyToken()
                         .HasColumnType("datetime2");
 
                     b.Property<string>("UserAgent")
