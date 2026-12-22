@@ -11,5 +11,6 @@ public enum TipoDiligencia
     Incautacion = 7,
     Protesto = 8,
     Citacion = 9,
-    Otro = 99
+    Otro = 99,
+    NuevoDomicilio = 117
 }

@@ -49,6 +49,12 @@
                     <NavIcon Nombre="buscar" />
                     Buscar ROL
                 </NavLink>
+                <AuthorizeView Policy="CausasEscritura" Context="editorCarga">
+                    <NavLink class="nav-link" href="carga-patricio">
+                        <NavIcon Nombre="causas" />
+                        Clasificar notificados
+                    </NavLink>
+                </AuthorizeView>
             </AuthorizeView>
 
             <AuthorizeView Policy="DiligenciasLectura">
@@ -107,6 +113,11 @@
         <AuthorizeView Policy="Administracion">
             <div class="nav-section">
                 <span class="section-label">Administración</span>
+
+                <NavLink class="nav-link" href="administracion/catalogos">
+                    <NavIcon Nombre="sistema" />
+                    Catálogos
+                </NavLink>
 
                 <NavLink class="nav-link" href="usuarios">
                     <NavIcon Nombre="usuarios" />

@@ -1,0 +1,473 @@
+@page "/carga-patricio"
+@rendermode InteractiveServer
+@attribute [Authorize(Policy = "CausasEscritura")]
+@attribute [Authorize(Policy = "CausasLectura")]
+@using Jurigest.Domain.Judicial
+@using Jurigest.Web.Security
+@inject IJurigestApiClient Api
+
+<PageTitle>Clasificar notificados | Jurigest</PageTitle>
+<section class="clasifica">
+    <small>IMPORTACIÓN · PATRICIO BOBADILLA</small>
+    <h1>Clasificar notificados</h1>
+    <p>La carátula sirve de referencia. Cada aval queda asociado al principal de su causa. Guarda la clasificación y revisa la vista previa antes de incorporar.</p>
+    <fieldset disabled="@ocupado">
+        @if (vista is {} lote)
+        {
+            var aptas=lote.Casos.Where(x=>x.Bloqueo==null).ToArray();
+            <article class="revision">
+                <h2>@(confirmado?"Incorporación completada":"Vista previa de incorporación")</h2>
+                <p role="status">@aviso</p>
+                <p><b>@aptas.Length causas · @aptas.Sum(x=>x.Gestiones) gestiones · @aptas.Sum(x=>x.Referencias) referencias de recibo</b></p>
+                @if(!confirmado){
+                    <p>Causas con observaciones excluidas del lote: @(lote.Casos.Length-aptas.Length). Se conservan los números de recibo sin generar cobros ni estampes.</p>
+                }
+                <div class="detalle">
+                @foreach(var x in lote.Casos){
+                    <div class="resumen">
+                        <b>@x.Clave.Rit · @x.Tribunal</b>
+                        <div>@x.Caratula</div>
+                        @if(x.Encargos!=null){<span>@x.Encargos</span>}
+                        <span>@x.Personas notificados · @x.Gestiones gestiones (@x.Ejecutadas ejecutadas)</span>
+                        @if(x.Bloqueo!=null){
+                            <strong>Excluida · @x.Bloqueo</strong>
+                            @if (x.Revisar is {Length:>0} && (corrigiendo==null || corrigiendo==x.Clave))
+                            {
+                                <RevisionHistorialCarga @key="x" Caso="x"
+                                    EnEdicion="valor=>EditarHistorial(x.Clave,valor)" Guardado="Revalidar" />
+                            }
+                        }
+                        else if(x.CausaId is Guid id){<a href="@Historial(id)">Ver historial</a>}
+                        else {<b>Lista para incorporar</b>}
+                    </div>
+                }
+                </div>
+                @if(!confirmado && corrigiendo==null && lote.Ticket!=Guid.Empty){
+                    <label class="aceptar"><input type="checkbox" @bind="aceptado" /> Confirmo la incorporación de las @aptas.Length causas aptas a Jurigest.</label>
+                    <button class="guardar" disabled="@(!aceptado)" @onclick="Confirmar">Confirmar incorporación</button>
+                }
+                <button disabled="@(corrigiendo!=null)" @onclick="VolverLista">@(confirmado?"Volver al listado":"Cancelar")</button>
+            </article>
+        }
+        else
+        {
+        <div class="barra">
+            <label>Buscar por rol, tribunal, RUT o nombre
+                <input type="search" @bind="busqueda" @bind:event="oninput" @bind:after="Inicio" />
+            </label>
+            <label>Estado
+                <select @bind="estado" @bind:after="Inicio">
+                    <option>Todos</option><option>Acciones requeridas</option><option>Pendientes</option><option>Revisar</option><option>Requiere separación</option><option>RUT pendiente</option><option>Clasificados</option><option>Incorporada</option>
+                </select>
+            </label>
+            <button @onclick="Cargar" disabled="@Editando">Actualizar</button>
+        </div>
+        <p role="status">@(ocupado ? "Procesando…" : aviso)</p>
+        <AuthorizeView Policy="DiligenciasGestion">
+            <div class="barra">
+                <button disabled="@(Editando || !Filtrados().Any(Elegible))" @onclick="Seleccionar">Seleccionar clasificadas del filtro</button>
+                <button disabled="@(Editando || seleccion.Count==0)" @onclick="()=>seleccion.Clear()">Limpiar selección</button>
+                <button class="guardar" disabled="@(Editando || seleccion.Count==0)" @onclick="()=>Previa(seleccion.ToArray())">Vista previa (@seleccion.Count)</button>
+            </div>
+        </AuthorizeView>
+        @if(actual?.IncorporadaId is Guid incorporada){
+            <article><h2>@actual.Rit · Incorporada</h2>
+            <a href="@Historial(incorporada)">Abrir historial de la causa</a>
+            <button @onclick="Cerrar">Cerrar</button></article>
+        }
+        else if (actual is {} c)
+        {
+            <article>
+                <h2>@c.Rit · @c.Tribunal</h2>
+                @foreach(var nombre in c.Caratulas){ <p>@nombre</p> }
+                @if (c.Existente) { <strong>Existe en Jurigest. Contrastar antes de incorporar.</strong> }
+                @if (c.CambioOrigen) { <p>El listado cambió. Vuelve a confirmar las calidades.</p> }
+                @if (c.Caratulas.Length != 1) { <p>Carátulas diferentes. Clasificación bloqueada hasta aclarar la causa.</p> }
+                @foreach(var p in c.Personas)
+                {
+                    @if(editores.TryGetValue(p.Rut,out var editor))
+                    {
+                        <section class="separar" @key="editor">
+                            <h3>Separar notificado</h3>
+                            <label>Tipo de demandado principal
+                                <select @bind="editor.Tipo" @bind:after="editor.CambiarTipo">
+                                    <option value="Natural">Persona natural</option>
+                                    <option value="Juridica">Persona jurídica</option>
+                                </select>
+                            </label>
+                            <p>RUT de origen <b>@p.Rut</b> · Verifica a quién corresponde antes de ingresarlo. Los nombres son sugerencias.</p>
+                            <div class="barra">
+                                <label>@(editor.Natural ? "Demandado principal · Nombre completo" : "Demandado principal · Razón social")<input maxlength="200" @bind="editor.Empresa.Nombre" /></label>
+                                <label>@(editor.Natural ? "RUT del principal" : "RUT empresa")<input placeholder="Por confirmar" @bind="editor.Empresa.Rut" /></label>
+                            </div>
+                            @if (!editor.Natural)
+                            {
+                            <div class="barra">
+                                <label>Representante legal<input maxlength="200" @bind="editor.Rep.Nombre" /></label>
+                                <label>RUT representante<input @bind="editor.Rep.Rut" /></label>
+                            </div>
+                            <label class="aceptar"><input type="checkbox" checked="@editor.Doble" @onchange="e=>editor.Vincular(e.Value is true)" /> El representante legal también es avalista</label>
+                            }
+                            <p>Avales solidarios (opcionales)</p>
+                            @foreach(var aval in editor.Avales)
+                            {
+                                <div class="barra" @key="aval">
+                                    @if(aval==editor.Rep){<b>Aval solidario · @aval.Nombre · @aval.Rut</b>}
+                                    else{
+                                        <label>Aval solidario<input maxlength="200" @bind="aval.Nombre" /></label>
+                                        <label>RUT aval<input @bind="aval.Rut" /></label>
+                                        <button @onclick="()=>editor.Quitar(aval)">Quitar aval</button>
+                                    }
+                                </div>
+                            }
+                            <button @onclick="()=>editor.Avales.Add(new())">+ Agregar avalista</button>
+                            <h4>Destino de las gestiones por texto original</h4>
+                            @foreach(var texto in p.Nombres){
+                                <label class="texto">@texto
+                                    <select @bind="editor.Destinos[texto]">
+                                        <option value="-1">Elegir destinatario</option>
+                                        <option value="0">@(editor.Natural ? "Demandado principal" : "Empresa por su representante") · @editor.Empresa.Nombre</option>
+                                        @for(int j=0;j<editor.Avales.Count;j++){
+                                            <option value="@(j+1)">Aval @(j+1) · @editor.Avales[j].Nombre</option>
+                                        }
+                                    </select>
+                                </label>
+                            }
+                            <p>Puedes dejar los RUT desconocidos en blanco. Se exigirán al incorporar la causa.</p>
+                            @if(editor.Error!=""){<p role="alert"><strong>@editor.Error</strong></p>}
+                            <button class="guardar" @onclick="()=>ConfirmarSeparacion(p,editor)">Confirmar separación</button>
+                            <button @onclick="()=>editores.Remove(p.Rut)">Cancelar</button>
+                        </section>
+                        continue;
+                    }
+                    @if(separadas.TryGetValue(p.Rut,out var sep))
+                    {
+                        <section class="separar">
+                            @if(sep.RutPendiente){<p><strong>RUT pendiente · Puedes guardar y completar los datos en Editar separación antes de incorporar.</strong></p>}
+                            <b>Demandado principal · @sep.Principal.Nombre · @sep.Principal.Rut</b>
+                            @if (sep.Representante is {} repLegal)
+                            {
+                                <p>Representante legal · @repLegal.Nombre · @repLegal.Rut</p>
+                            }
+                            else { <p>Persona natural</p> }
+                            @foreach(var aval in sep.Avales){<p>Aval solidario · @aval.Nombre · @aval.Rut</p>}
+                            <details><summary>Texto original y destinos · RUT @p.Rut</summary>
+                            @foreach(var texto in p.Nombres){<p>@texto → @sep.Destino(texto).Nombre</p>}</details>
+                            <button @onclick="()=>editores[p.Rut]=new Editor(sep)">Editar separación</button>
+                        </section>
+                        continue;
+                    }
+                    <button disabled="@(c.Caratulas.Length!=1)" @onclick="()=>editores[p.Rut]=new Editor(SeparacionCarga.Sugerir(p.Nombres,c.Caratulas.First()))">Separar notificado</button>
+                    @if(SeparacionCarga.Requiere(p.Nombres)){
+                        <p><strong>Requiere separación</strong> · RUT @p.Rut</p>
+                        @foreach(var texto in p.Nombres){<p>@texto</p>}
+                        continue;
+                    }
+                    <div class="persona">
+                        <div><b>@string.Join(" / ",p.Nombres)</b><br/>RUT @p.Rut
+                        @if(p.Nombres.Length > 1){ <strong> · Revisar variantes del nombre</strong> }</div>
+                        <select aria-label="@("Calidad de "+p.Rut)" @bind="eleccion[p.Rut]" disabled="@(c.Caratulas.Length!=1)">
+                            <option value="Pendiente">Pendiente</option>
+                            <option value="Principal">Demandado principal</option>
+                            <option value="Demandado">Otro demandado</option>
+                            <option value="Aval">Aval solidario</option>
+                            <option value="Otro">Otro notificado</option>
+                        </select>
+                    </div>
+                    @if (eleccion[p.Rut] is "Principal" or "Demandado" or "Aval")
+                    {
+                        var info = datos[p.Rut];
+                        <fieldset @key="p.Rut" disabled="@(c.Caratulas.Length!=1)">
+                            <label>Tipo de persona
+                                <select @bind="info.Tipo">
+                                    <option value="">Por confirmar</option>
+                                    <option value="Natural">Persona natural</option>
+                                    <option value="Juridica">Persona jurídica</option>
+                                </select>
+                            </label>
+                            @if (info.Tipo=="Juridica")
+                            {
+                                <p><b>Representante legal</b> · Puede ser un aval u otra persona. Esta elección no cambia la calidad de nadie.</p>
+                                <label>Seleccionar representante
+                                    <select @bind="info.Origen" @bind:after="()=>Elegir(info,c)">
+                                        <option value="">Por confirmar</option>
+                                        @foreach(var candidato in c.Personas.Where(x=>x.Rut!=p.Rut))
+                                        {
+                                            <option value="@candidato.Rut">@(System.Text.RegularExpressions.Regex.Split(candidato.Nombres.First(), @"(?i)\s+en\s+calidad\s+de\s+")[0].Trim()) · @candidato.Rut</option>
+                                        }
+                                        <option value="externo">Otra persona fuera del listado</option>
+                                    </select>
+                                </label>
+                                @if (!string.IsNullOrEmpty(info.Origen))
+                                {
+                                    <div class="barra">
+                                        <label>Nombre completo, sin indicación de calidad
+                                            <input maxlength="200" @bind="info.Nombre" @bind:event="oninput" />
+                                        </label>
+                                        <label>RUT del representante
+                                            <input readonly="@(info.Origen!="externo")" @bind="info.Rut" @bind:event="oninput" placeholder="12.345.678-5" />
+                                        </label>
+                                    </div>
+                                }
+                            }
+                        </fieldset>
+                    }
+                }
+                @if(editores.Count>0){<p>Confirma la separación para habilitar el guardado.</p>}
+                else if(aviso!=""){<p role="status">@aviso</p>}
+                <button class="guardar" disabled="@(!Editando || editores.Count>0 || c.Caratulas.Length!=1 || c.Personas.Any(p=>!separadas.ContainsKey(p.Rut) && SeparacionCarga.Requiere(p.Nombres)))" @onclick="Guardar">Guardar clasificación</button>
+                @if(Elegible(c)){
+                    <AuthorizeView Policy="DiligenciasGestion">
+                        <button disabled="@Editando" @onclick="()=>Previa(new[]{Clave(c)})">Incorporar a Jurigest</button>
+                    </AuthorizeView>
+                }
+                <button @onclick="Cerrar">@(Editando ? "Descartar cambios" : "Cerrar")</button>
+            </article>
+        }
+        var lista = Filtrados().ToArray();
+        <div class="barra">
+            <b>@lista.Length causas · Página @(pagina+1) de @Math.Max(1,(lista.Length+11)/12)</b>
+            <button disabled="@(pagina==0)" @onclick="()=>pagina--">Anterior</button>
+            <button disabled="@((pagina+1)*12>=lista.Length)" @onclick="()=>pagina++">Siguiente</button>
+        </div>
+        @foreach(var item in lista.Skip(pagina*12).Take(12))
+        {
+            <div class="linea">
+            <AuthorizeView Policy="DiligenciasGestion">
+                @if(Elegible(item)){
+                    <input type="checkbox" aria-label="@($"Seleccionar {item.Rit} {item.Tribunal}")" checked="@seleccion.Contains(Clave(item))"
+                     disabled="@(Editando||seleccion.Count>=100&&!seleccion.Contains(Clave(item)))" @onchange="e=>Marcar(item,e)" />
+                }
+            </AuthorizeView>
+            <button class="fila" disabled="@Editando" @onclick="()=>Abrir(item)">
+                <b>@item.Rit</b><span>@item.Tribunal</span><span>@item.Personas.Length notificado(s)</span><b>@Estado(item)@(item.AccionRequerida ? " · Revisar historial" : "")</b>
+            </button>
+            @if(item.IncorporadaId is Guid historial){<a href="@Historial(historial)">Historial</a>}
+            </div>
+        }
+        }
+    </fieldset>
+</section>
+
+@code {
+    readonly HashSet<ClaveCarga> seleccion=new();
+    LoteCarga? vista;
+    ClaveCarga? corrigiendo;
+    void EditarHistorial(ClaveCarga clave,bool editar)
+    {
+        aceptado=false;
+        corrigiendo=editar ? clave : null;
+    }
+    async Task Revalidar()
+    {
+        if (vista==null || corrigiendo==null) return;
+        var claves=vista.Casos.Select(x=>x.Clave).ToArray();
+        var indice=Array.FindIndex(casos,c=>Clave(c)==corrigiendo);
+        if(indice>=0) casos[indice]=casos[indice] with {AccionRequerida=false};
+        corrigiendo=null;
+        aceptado=false;
+        vista=vista with {Ticket=Guid.Empty};
+        await Previa(claves);
+        aviso="Corrección guardada. " + (aviso=="" ? "Vista previa actualizada. Revisa las causas antes de confirmar." : aviso);
+    }
+    bool confirmado,aceptado;
+    static ClaveCarga Clave(CasoCarga c)=>new(c.TribunalId,c.Rit,c.Revision,c.VersionOrigen);
+    static string Historial(Guid id)=>$"/causas/{id}/historial";
+    static bool Elegible(CasoCarga c)=>c.PuedePrevisualizar();
+    void Marcar(CasoCarga c,ChangeEventArgs e){
+        if(e.Value is true) seleccion.Add(Clave(c)); else seleccion.Remove(Clave(c));
+    }
+    void Seleccionar(){
+        seleccion.Clear();
+        var candidatas=Filtrados().Where(Elegible).ToArray();
+        foreach(var c in candidatas.Take(100)) seleccion.Add(Clave(c));
+        aviso=candidatas.Length>100?"Se seleccionaron las primeras 100 causas del filtro. Puedes incorporar las restantes en otro lote.":"";
+    }
+    async Task Previa(ClaveCarga[] claves){
+        if(ocupado||Editando||claves.Length==0)return;
+        ocupado=true; aceptado=confirmado=false;aviso="";
+        try{
+            using var body=JsonContent.Create(claves);
+            using var res=await Api.PostAsync("/api/carga-patricio/vista-previa",body);
+            res.EnsureSuccessStatusCode();
+            vista=await res.Content.ReadFromJsonAsync<LoteCarga>()??throw new HttpRequestException();
+        }catch(Exception ex) when(ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException){
+            aviso="No se pudo preparar la vista previa. Actualiza el listado y revisa tu acceso.";
+        }finally{ocupado=false;}
+    }
+    async Task Confirmar(){
+        if(ocupado||corrigiendo!=null||!aceptado||confirmado||vista==null||vista.Ticket==Guid.Empty)return;
+        ocupado=true;
+        try{
+            using var body=JsonContent.Create(new ConfirmarCarga(vista.Ticket));
+            using var res=await Api.PostAsync("/api/carga-patricio/confirmar",body);
+            res.EnsureSuccessStatusCode();
+            vista=await res.Content.ReadFromJsonAsync<LoteCarga>()??throw new HttpRequestException();
+            confirmado=true;seleccion.Clear();
+            aviso=$"Lote registrado · {vista.Ticket}";
+        }catch(Exception ex) when(ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException){
+            vista=null;await Cargar();aviso="No se pudo confirmar el lote. Comprueba las causas incorporadas y genera otra vista previa.";
+        }finally{ocupado=false;}
+    }
+    async Task VolverLista(){vista=null;if(confirmado){casos=[];estado="Incorporada";busqueda="";await Cargar();}confirmado=aceptado=false;}
+
+    const string Ruta = "api/carga-patricio";
+    CasoCarga[] casos = [];
+    CasoCarga? actual;
+    Dictionary<string,string> eleccion = new();
+    string busqueda="", estado="Todos", aviso="";
+    int pagina;
+    bool ocupado;
+    sealed class DatosParte {
+        public string Tipo="", Origen="", Nombre="", Rut="";
+    }
+    Dictionary<string,DatosParte> datos = new();
+    static DatosParte Leer(PersonaCarga p,CasoCarga c) => new(){
+        Tipo=p.Tipo??"", Nombre=p.Representante??"", Rut=p.RutRepresentante??"",
+        Origen=p.RutRepresentante is null ? "" :
+            (c.Personas.FirstOrDefault(x=>CalidadNotificado.Canonico(x.Rut)==p.RutRepresentante)?.Rut??"externo")
+    };
+    static void Elegir(DatosParte d, CasoCarga c){
+        var persona=c.Personas.FirstOrDefault(x=>x.Rut==d.Origen);
+        d.Rut=CalidadNotificado.Canonico(persona?.Rut)??"";
+        d.Nombre=persona?.Nombres.Length==1 ? persona.Nombres[0] : "";
+        var inicioCalidad=d.Nombre.IndexOf(" en calidad de ",StringComparison.OrdinalIgnoreCase);
+        if(inicioCalidad>0) d.Nombre=d.Nombre[..inicioCalidad].Trim();
+    }
+    sealed class Parte(string nombre="",string rut="")
+    {
+        public string Nombre=nombre, Rut=rut;
+        public IdentidadCarga Leer()=>new(Nombre.Trim(),Rut.Trim());
+    }
+    sealed class Editor
+    {
+        public string Error="";
+        public string Tipo;
+        public bool Natural => Tipo == "Natural";
+        public void CambiarTipo()
+        {
+            Error="";
+            if (Natural && Doble) Avales[Avales.IndexOf(Rep)] = new Parte(Rep.Nombre,Rep.Rut);
+        }
+        public Parte Empresa,Rep;
+        public List<Parte> Avales=[];
+        public Dictionary<string,int> Destinos;
+        public bool Doble=>Avales.Contains(Rep);
+        public Editor(SeparacionCarga s)
+        {
+            Empresa=new(s.Principal.Nombre,s.Principal.Rut);
+            Tipo=s.Representante == null ? "Natural" : "Juridica";
+            Rep=new(s.Representante?.Nombre??"",s.Representante?.Rut??"");
+            Destinos=new(s.Destinos);
+            foreach(var a in s.Avales)
+                Avales.Add(Rep.Nombre!="" && SeparacionCarga.Igual(Rep.Nombre,a.Nombre) &&
+                    CalidadNotificado.Canonico(a.Rut)==CalidadNotificado.Canonico(Rep.Rut) ? Rep : new Parte(a.Nombre,a.Rut));
+        }
+        public void Vincular(bool valor)
+        {
+            if(valor && !Doble)
+            {
+                int indice=Avales.FindIndex(a=>string.IsNullOrWhiteSpace(a.Nombre) && string.IsNullOrWhiteSpace(a.Rut));
+                if(indice<0) Avales.Add(Rep); else Avales[indice]=Rep;
+            }
+            if(!valor && Doble)
+            {
+                int indice=Avales.IndexOf(Rep);
+                if(Destinos.ContainsValue(indice+1)) Avales[indice]=new Parte();
+                else Quitar(Rep);
+            }
+        }
+        public void Quitar(Parte parte)
+        {
+            int pos=Avales.IndexOf(parte)+1;
+            Avales.Remove(parte);
+            foreach(var (key,n) in Destinos.ToArray())
+                if(n>=pos) Destinos[key]=n==pos?-1:n-1;
+        }
+        public SeparacionCarga Leer()=>new(Empresa.Leer(),Natural ? null : Rep.Leer(),Avales.Select(a=>a.Leer()).ToArray(),new(Destinos));
+    }
+    Dictionary<string,Editor> editores=new();
+    Dictionary<string,SeparacionCarga> separadas=new();
+    void ConfirmarSeparacion(PersonaCarga p,Editor editor)
+    {
+        var sep=editor.Leer();
+        var prueba=new ClasificarCarga(actual!.TribunalId,actual.Rit,actual.VersionOrigen,actual.Revision,
+            [new(p.Rut,"Principal",sep.Representante == null ? "Natural" : "Juridica",Separacion:sep)]);
+        if(prueba.Validar([p.Rut], permitirRutPendiente:true) is string error){editor.Error=error;return;}
+        separadas[p.Rut]=sep;
+        editores.Remove(p.Rut);
+        aviso="Separación revisada. Guarda la clasificación para registrarla.";
+    }
+    CalidadNotificado Decision(PersonaCarga p){
+        if(separadas.TryGetValue(p.Rut,out var sep))return new(p.Rut,"Principal",sep.Representante == null ? "Natural" : "Juridica",Separacion:sep);
+        var d=datos[p.Rut];
+        var tipo=(eleccion[p.Rut] is "Principal" or "Demandado" or "Aval") && d.Tipo!="" ? d.Tipo : null;
+        bool tiene=tipo=="Juridica" && d.Origen!="";
+        return new(p.Rut,eleccion[p.Rut],tipo,tiene?d.Nombre.Trim():null,tiene?d.Rut.Trim():null);
+    }
+    bool Editando => editores.Count>0 || actual?.Personas.Any(p=>Decision(p)!=new CalidadNotificado(p.Rut,p.Calidad,p.Tipo,p.Representante,p.RutRepresentante,p.Separacion))==true;
+    static string Estado(CasoCarga c) => CasoCarga.Estado(c);
+    IEnumerable<CasoCarga> Filtrados() {
+        bool Coincide(string s)=>s.Contains(busqueda.Trim(),StringComparison.OrdinalIgnoreCase);
+        return casos.Where(c=>(estado=="Todos" || Estado(c)==estado || (estado=="Acciones requeridas" && c.AccionRequerida)) &&
+            (Coincide(c.Rit)||Coincide(c.Tribunal)||c.Caratulas.Any(Coincide)||c.Personas.Any(p=>Coincide(p.Rut)||p.Nombres.Any(Coincide) ||
+                p.Separacion is {} s && s.Avales.Append(s.Principal).Append(s.Representante).Any(a=>a!=null && (Coincide(a.Nombre)||Coincide(a.Rut))))));
+    }
+    void Inicio()=>pagina=0;
+    void Cerrar(){actual=null; editores.Clear();separadas.Clear(); aviso="";}
+    void Abrir(CasoCarga c){actual=c;editores.Clear();separadas=c.Personas.Where(p=>p.Separacion!=null).ToDictionary(p=>p.Rut,p=>p.Separacion!);datos=c.Personas.ToDictionary(p=>p.Rut,p=>Leer(p,c));eleccion=c.Personas.ToDictionary(p=>p.Rut,p=>p.Calidad);aviso="";}
+    [SupplyParameterFromQuery(Name = "rit")] public string? RolInicial { get; set; }
+    [SupplyParameterFromQuery(Name = "tribunal")] public Guid? TribunalInicial { get; set; }
+
+    [SupplyParameterFromQuery(Name = "previa")] public bool? MostrarPrevia { get; set; }
+
+    protected override async Task OnAfterRenderAsync(bool primera){
+        if (!primera) return;
+        await Cargar();
+        if (TribunalInicial.HasValue && !string.IsNullOrWhiteSpace(RolInicial) && string.IsNullOrEmpty(aviso))
+        {
+            busqueda = IdentificacionCausa.NormalizarRol(RolInicial);
+            var destino = casos.FirstOrDefault(c => c.TribunalId == TribunalInicial && c.Rit == busqueda);
+            if (destino is null) aviso = "No se encontró el ROL en ese tribunal. Actualiza la búsqueda.";
+            else if (destino.IncorporadaId.HasValue) aviso = "La causa ya fue incorporada. Vuelve a Buscar ROL.";
+            else
+            {
+                Abrir(destino);
+                if (MostrarPrevia == true)
+                {
+                    if (Elegible(destino) && !Editando) await Previa([Clave(destino)]);
+                    else aviso = "Revisa la clasificación actual antes de incorporar esta causa.";
+                }
+            }
+        }
+        StateHasChanged();
+    }
+    async Task Cargar(){
+        ocupado=true;
+        seleccion.Clear();
+        try { casos=await Api.GetAsync<CasoCarga[]>(Ruta)??[]; Cerrar(); Inicio(); }
+        catch(HttpRequestException){aviso="No se pudo cargar el listado. Revisa tu acceso a este receptor y la conexión con la API.";}
+        finally{ocupado=false;}
+    }
+    async Task Guardar(){
+        if(actual is not {} c || ocupado || editores.Count>0) return;
+        var peticion=new ClasificarCarga(c.TribunalId,c.Rit,c.VersionOrigen,c.Revision,
+            c.Personas.Select(Decision).ToArray());
+        if(peticion.Validar(eleccion.Keys, permitirRutPendiente:true) is string error){aviso=error;return;}
+        ocupado=true;
+        try{
+            using var contenido=JsonContent.Create(peticion);
+            using var res=await Api.PutAsync(Ruta,contenido);
+            if(!res.IsSuccessStatusCode){aviso="No se guardó. Descarta los cambios y actualiza para revisar la versión vigente.";return;}
+            var nuevo=c with {Revision=c.Revision+1,CambioOrigen=false,Personas=c.Personas.Select(p=>{var x=Decision(p);return p with {Calidad=x.Calidad,Tipo=x.Tipo,Representante=x.Representante,Separacion=x.Separacion,RutRepresentante=CalidadNotificado.Canonico(x.RutRepresentante)};}).ToArray()};
+            seleccion.Remove(Clave(c));
+            casos[Array.IndexOf(casos,c)]=nuevo;
+            Abrir(nuevo); aviso=Estado(nuevo)=="RUT pendiente"
+                ? "Clasificación guardada con RUT pendiente. Completa los datos antes de incorporar."
+                : "Clasificación guardada en la carga de Patricio.";
+            pagina=Math.Min(pagina,Math.Max(0,(Filtrados().Count()-1)/12));
+        }
+        catch(HttpRequestException){aviso="No se pudo confirmar el guardado. Actualiza antes de reintentar.";}
+        finally{ocupado=false;}
+    }
+}

@@ -1,0 +1,157 @@
+@page "/administracion/catalogos"
+@rendermode InteractiveServer
+@attribute [Authorize(Policy = "Administracion")]
+@using Jurigest.Web.Security
+@using System.Globalization
+@inject IJurigestApiClient Api
+
+<PageTitle>Administración de catálogos | Jurigest</PageTitle>
+<section class="catalogos">
+    <header><small>ADMINISTRACIÓN</small><h1>Catálogos</h1>
+        <p>Administra las opciones de ingreso. Desactivar un registro conserva su historial.</p></header>
+    <nav aria-label="Catálogos disponibles">
+        @foreach(var grupo in grupos){
+            <button class="@(grupo.Key==actual?"activo":"")" disabled="@(ocupado||editando)"
+                aria-pressed="@(grupo.Key==actual)" @onclick="()=>Cambiar(grupo.Key)">@grupo.Value</button>
+        }
+    </nav>
+    <div class="titulo"><h2>@grupos[actual]</h2>
+        @if(!editando){
+            <button class="primario" disabled="@(ocupado||!listo)" @onclick="()=>Abrir(null)">@(actual=="aranceles"?"Nueva diligencia con arancel":"+ Nuevo registro")</button>
+        }
+    </div>
+    @if(EsRealizada){<p>El arancel se expresa en pesos chilenos. El valor vacío indica que no se ha definido. Los recibos emitidos conservan su importe.</p>}
+    @if(editando){
+        <fieldset disabled="@ocupado">
+            <legend>@(original==null?"Crear registro":"Editar registro")</legend>
+            <div class="controles">
+                <label>Nombre<input maxlength="@(actual is "tipos" or "comunas"?150:200)" @bind="nombre" @bind:event="oninput" /></label>
+                @if(ConTipo){
+                    <label>Tipo de diligencia
+                        <select @bind="codigo" disabled="@(original!=null)">
+                            <option value="">Selecciona un tipo</option>
+                            @foreach(var t in tipos.Where(t=>t.Codigo.HasValue && (t.Activo || t.Codigo==codigo))){
+                                <option value="@t.Codigo">@t.Codigo · @t.Nombre</option>
+                            }
+                        </select>
+                    </label>
+                }
+                @if(EsRealizada){
+                    <label>Arancel (CLP)<input inputmode="numeric" maxlength="18" placeholder="Sin definir" @bind="valor" @bind:event="oninput" /></label>
+                }
+                @if(original!=null){
+                    <label>Estado<select @bind="estadoEdicion"><option>Activo</option><option>Inactivo</option></select></label>
+                }
+            </div>
+            @if(actual=="tipos"){<p>@(original==null?"El sistema asignará el siguiente código disponible.":$"Código de sistema {codigo}. Se conserva para mantener los vínculos.")</p>}
+            @if(estadoEdicion=="Inactivo"){<p>Este registro dejará de aparecer en las listas de opciones activas.</p>}
+            <button class="primario" disabled="@string.IsNullOrWhiteSpace(nombre)" @onclick="Guardar">Guardar cambios</button>
+            <button @onclick="Cancelar">Cancelar</button>
+        </fieldset>
+    }
+    @if(ocupado || aviso!=""){<p role="status" class="@(error?"error":"aviso")">@(ocupado?"Procesando…":aviso)</p>}
+    <div class="controles">
+        <label>Buscar por nombre o código<input type="search" disabled="@editando" @bind="texto" @bind:event="oninput" @bind:after="Inicio" /></label>
+        <label>Estado<select disabled="@editando" @bind="estado" @bind:after="Inicio">
+            <option>Todos</option><option>Activos</option><option>Inactivos</option>
+        </select></label>
+        <button disabled="@(ocupado||editando)" @onclick="Cargar">Actualizar</button>
+    </div>
+    @{var lista=Filtrar().ToArray();}
+    @if(listo){
+        <div class="tabla"><table>
+            <thead><tr><th>Nombre</th>@if(ConTipo||actual=="tipos"){<th>@(ConTipo?"Tipo de diligencia":"Código")</th>}
+                @if(EsRealizada){<th class="monto">Arancel (CLP)</th>}<th>Estado</th><th>Acción</th></tr></thead>
+            <tbody>
+                @foreach(var f in lista.Skip(pagina*12).Take(12)){
+                    <tr @key="f.Id"><td>@f.Nombre</td>
+                        @if(ConTipo||actual=="tipos"){<td>@(ConTipo?Tipo(f.Codigo):f.Codigo?.ToString())</td>}
+                        @if(EsRealizada){<td class="monto">@(f.Arancel?.ToString("C0",Chile)??"Sin definir")</td>}
+                        <td><span class="@(f.Activo?"si":"no")">@(f.Activo?"Activo":"Inactivo")</span></td>
+                        <td><button disabled="@(ocupado||editando)" @onclick="()=>Abrir(f)">Editar</button></td>
+                    </tr>
+                }
+            </tbody>
+        </table></div>
+        @if(lista.Length==0){<p>No hay registros que coincidan con el filtro.</p>}
+        <footer><span>@lista.Length registros · Página @(pagina+1) de @Math.Max(1,(lista.Length+11)/12)</span>
+            <button disabled="@(pagina==0||editando)" @onclick="()=>pagina--">Anterior</button>
+            <button disabled="@((pagina+1)*12>=lista.Length||editando)" @onclick="()=>pagina++">Siguiente</button>
+        </footer>
+    }
+</section>
+
+@code {
+    record Fila(Guid Id,string Nombre,bool Activo,int? Codigo,decimal? Arancel);
+    static readonly CultureInfo Chile=CultureInfo.GetCultureInfo("es-CL");
+    readonly Dictionary<string,string> grupos=new(){
+        ["tipos"]="Tipos de diligencia",["encargadas"]="Diligencias encargadas",
+        ["realizadas"]="Diligencias realizadas",["aranceles"]="Aranceles",
+        ["tribunales"]="Tribunales",["abogados"]="Abogados",["comunas"]="Comunas",["receptores"]="Receptores judiciales"};
+    const string Base="/api/administracion/catalogos/";
+    string actual="tipos", texto="",estado="Todos",nombre="",valor="",estadoEdicion="Activo",aviso="";
+    bool ocupado,editando,listo,error;
+    int pagina;
+    int? codigo;
+    Fila? original;
+    Fila[] filas=[],tipos=[];
+    bool EsRealizada=>actual is "realizadas" or "aranceles";
+    bool ConTipo=>EsRealizada||actual=="encargadas";
+    string Ruta=>Base+(EsRealizada?"realizadas":actual);
+    string Tipo(int? id)=>tipos.FirstOrDefault(t=>t.Codigo==id)?.Nombre??"Sin tipo";
+    void Inicio()=>pagina=0;
+    IEnumerable<Fila> Filtrar()=>filas.Where(f=>(estado=="Todos"||f.Activo==(estado=="Activos")) &&
+        $"{f.Nombre} {f.Codigo} {(ConTipo?Tipo(f.Codigo):"")}".Contains(texto.Trim(),StringComparison.OrdinalIgnoreCase));
+    protected override async Task OnAfterRenderAsync(bool first){
+        if(first){await Cargar(); StateHasChanged();}
+    }
+    async Task Cambiar(string clave){
+        actual=clave;texto="";estado="Todos";await Cargar();
+    }
+    async Task Cargar(){
+        ocupado=true;listo=false;aviso="";error=false;Inicio();
+        try{
+            if(ConTipo) tipos=await Api.GetAsync<Fila[]>(Base+"tipos")??throw new HttpRequestException();
+            filas=await Api.GetAsync<Fila[]>(Ruta)??throw new HttpRequestException();
+            listo=true;
+        }catch(Exception ex) when(ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException){
+            error=true; aviso="No se pudo consultar el catálogo. Verifica tu sesión y vuelve a intentarlo.";
+        }finally{ocupado=false;}
+    }
+    void Cancelar(){editando=false;aviso="";error=false;original=null;}
+    void Abrir(Fila? f){
+        original=f; nombre=f?.Nombre??""; codigo=f?.Codigo; valor=f?.Arancel?.ToString("0",CultureInfo.InvariantCulture)??"";
+        estadoEdicion=f?.Activo==false?"Inactivo":"Activo"; editando=true; aviso="";error=false;
+    }
+    async Task Guardar(){
+        if(ocupado || !editando) return;
+        error=true;aviso="";
+        decimal? arancel=null;
+        if(EsRealizada && !string.IsNullOrWhiteSpace(valor)){
+            if(!decimal.TryParse(valor.Trim(),NumberStyles.None,CultureInfo.InvariantCulture,out var pesos)){
+                aviso="Ingresa pesos enteros sin puntos, comas ni símbolos.";return;
+            }
+            arancel=pesos;
+        }
+        if(ConTipo && codigo==null && estadoEdicion=="Activo"){aviso="Selecciona un tipo activo.";return;}
+        ocupado=true;
+        try{
+            using var body=JsonContent.Create(new {nombre,activo=estadoEdicion=="Activo",codigo,arancel,original});
+            using var res=original==null?await Api.PostAsync(Ruta,body):await Api.PutAsync($"{Ruta}/{original.Id}",body);
+            if(!res.IsSuccessStatusCode){
+                aviso="No se pudo guardar. Revisa tus permisos y actualiza la lista.";
+                if(res.Content.Headers.ContentType?.MediaType=="application/json"){
+                    var msg=await res.Content.ReadFromJsonAsync<Dictionary<string,string>>();
+                    if(msg?.TryGetValue("mensaje",out var m)==true) aviso=m;
+                }
+                return;
+            }
+            var guardado=await res.Content.ReadFromJsonAsync<Fila>()??throw new HttpRequestException();
+            filas=filas.Where(f=>f.Id!=guardado.Id).Append(guardado).OrderBy(f=>f.Nombre).ThenBy(f=>f.Codigo).ToArray();
+            Cancelar();texto="";estado="Todos";pagina=Array.IndexOf(filas,guardado)/12;
+            aviso=$"Se guardó {guardado.Nombre}.";
+        }catch(Exception ex) when(ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException){
+            aviso="No se pudo confirmar el guardado. Cancela y actualiza antes de reintentar.";
+        }finally{ocupado=false;}
+    }
+}

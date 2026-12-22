@@ -1,0 +1,91 @@
+@using Jurigest.Domain.Judicial
+@using Jurigest.Web.Security
+@inject IJurigestApiClient Api
+
+<section aria-label="Revisión de gestiones">
+    @foreach (var f in filas)
+    {
+        <div class="border rounded p-3 my-2 @(f.Original.Problema()!=null ? "border-danger" : "")" @key="f">
+            <b>@f.Original.Diligencia · @f.Original.IdGestion</b>
+            <p>Encargo @Fecha(f.Original.Encargo) · Ejecución @Fecha(f.Original.Ejecucion) · @(f.Original.Resultado ?? "Sin resultado")</p>
+            @if (f.Original.Problema() is string problema)
+            {
+                <strong class="text-danger">@problema</strong>
+                @if (editar)
+                {
+                    <div class="d-flex flex-wrap gap-3 my-2">
+                        <label>Fecha de encargo<input class="form-control" type="date" @bind="f.Encargo" /></label>
+                        <label>Fecha de ejecución<input class="form-control" type="date" @bind="f.Ejecucion" /></label>
+                        <label>Resultado<input class="form-control" maxlength="200" @bind="f.Resultado" @bind:event="oninput" /></label>
+                    </div>
+                    @if (f.Leer().Problema() is string error)
+                    {
+                        <span class="text-danger" role="alert">@error</span>
+                    }
+                    else { <span class="text-success">Corrección válida, pendiente de guardar.</span> }
+                }
+            }
+            else { <span class="text-success">Fechas y resultado correctos</span> }
+        </div>
+    }
+    @if (!editar)
+    {
+        <button type="button" class="btn btn-primary" @onclick="()=>Cambiar(true)">Revisar y corregir</button>
+    }
+    else
+    {
+        <p>Verifica los datos con el respaldo original. Guardar conserva el historial y vuelve a validar el lote sin incorporar la causa.</p>
+        @if (mensaje!="") { <p role="alert">@mensaje</p> }
+        <button type="button" class="btn btn-primary" disabled="@(guardando || filas.Any(f=>f.Leer().Problema()!=null))" @onclick="Guardar">Guardar y volver a validar</button>
+        <button type="button" class="btn btn-outline-secondary" disabled="@guardando" @onclick="()=>Cambiar(false)">Cancelar edición</button>
+    }
+</section>
+
+@code {
+    [Parameter,EditorRequired] public VistaCarga Caso {get;set;} = default!;
+    [Parameter] public EventCallback<bool> EnEdicion {get;set;}
+    [Parameter] public EventCallback Guardado {get;set;}
+    private sealed class Fila(GestionRevision original)
+    {
+        public GestionRevision Original => original;
+        public DateTime? Encargo=original.Encargo, Ejecucion=original.Ejecucion;
+        public string? Resultado=original.Resultado;
+        public GestionRevision Leer()=>Original with {Encargo=Encargo,Ejecucion=Ejecucion,Resultado=Resultado};
+    }
+    private Fila[] filas=[];
+    private string mensaje="";
+    private bool editar,guardando;
+    private static string Fecha(DateTime? d)=>d?.ToString("dd-MM-yyyy")??"sin fecha";
+    protected override void OnInitialized()=>Restablecer();
+    void Restablecer()=>filas=Caso.Revisar!.Select(f=>new Fila(f)).ToArray();
+    async Task Cambiar(bool valor)
+    {
+        editar=valor;
+        mensaje="";
+        Restablecer();
+        await EnEdicion.InvokeAsync(valor);
+    }
+    async Task Guardar()
+    {
+        if(guardando || !editar || filas.Any(f=>f.Leer().Problema()!=null)) return;
+        guardando=true;
+        try
+        {
+            using var body=JsonContent.Create(new CorregirHistorial(Caso.Clave,filas.Select(f=>f.Leer()).ToArray()));
+            using var res=await Api.PostAsync("/api/carga-patricio/corregir-historial",body);
+            if(!res.IsSuccessStatusCode)
+            {
+                mensaje=res.StatusCode==System.Net.HttpStatusCode.Conflict
+                    ? "La carga cambió. Cancela la edición y genera otra vista previa."
+                    : "No se guardó. Revisa los datos y tus permisos.";
+                return;
+            }
+            await Guardado.InvokeAsync();
+        }
+        catch(Exception ex) when(ex is HttpRequestException or TaskCanceledException)
+        {
+            mensaje="No se pudo comprobar el guardado. Actualiza la vista previa antes de reintentar.";
+        }
+        finally { guardando=false; }
+    }
+}
