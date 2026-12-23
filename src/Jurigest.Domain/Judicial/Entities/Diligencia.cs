@@ -274,6 +274,24 @@ public sealed class Diligencia : Entity<Guid>
         Estado = EstadoDiligencia.Rechazada;
     }
 
+    // El expediente de origen solo informa fechas y texto, sin estampe ni monto.
+    public void CargarHistoria(DateTime encargo, DateTime? ejecucion, string? detalle)
+    {
+        if (Estado != EstadoDiligencia.Pendiente || FechaGestion.HasValue || encargo == default ||
+            ejecucion < encargo || detalle?.Length > 200 ||
+            ejecucion.HasValue != !string.IsNullOrWhiteSpace(detalle))
+            throw new ArgumentException("Revisa las fechas y el resultado del historial.");
+        FechaCreacion = encargo;
+        if (ejecucion is null) return;
+        FechaRealizada = FechaGestion = ejecucion;
+        Estado = EstadoDiligencia.Completada;
+        DiligenciaRealizada = ResultadoDetalle = detalle!.Trim();
+        var texto = detalle.Trim().ToUpperInvariant().Replace('Ú','U');
+        Resultado = texto.StartsWith("BUSQUEDA NEGATIVA") ? ResultadoDiligencia.Negativa
+            : texto.StartsWith("BUSQUEDA POSITIVA") || texto == "DEMANDA EJECUTIVA ART. 44"
+                ? ResultadoDiligencia.Positiva : ResultadoDiligencia.SinResultado;
+    }
+
     public void RegistrarResultado(
         Guid diligenciaRealizadaId,
         string diligenciaRealizada,

@@ -40,7 +40,7 @@ public sealed class DiligenciaRealizadaCatalogoRepository
             .Where(x => x.Activo &&
                 ((codigoTipoDiligencia == 112 && x.CodigoTipoDiligencia == 112 && x.Nombre == "Búsqueda") ||
                  (codigoTipoDiligencia != 112 && x.CodigoTipoDiligencia == codigoTipoDiligencia) ||
-                 (codigoTipoDiligencia == 1 && x.CodigoTipoDiligencia == 112 && x.Nombre == "Búsqueda")))
+                 ((codigoTipoDiligencia == 1 || codigoTipoDiligencia == (int)Jurigest.Domain.Judicial.Enums.TipoDiligencia.NuevoDomicilio) && x.CodigoTipoDiligencia == 112 && x.Nombre == "Búsqueda")))
             .OrderBy(x => x.Nombre)
             .ToListAsync(cancellationToken);
     }

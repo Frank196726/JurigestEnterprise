@@ -1,0 +1,175 @@
+@page "/panel-migracion"
+@rendermode InteractiveServer
+@attribute [Authorize(Policy = "CausasLectura")]
+@attribute [Authorize(Policy = "CausasEscritura")]
+@using Jurigest.Domain.Judicial
+@using Jurigest.Web.Security
+@inject IJurigestApiClient Api
+
+<PageTitle>Panel de migración | Jurigest</PageTitle>
+<section class="migracion">
+    <header>
+        <div><small>IMPORTACIÓN · PATRICIO BOBADILLA</small>
+            <h1>Panel de migración</h1>
+            <span>Gestiones cargadas desde Excel · @actualizacion</span>
+        </div>
+        <button class="accion" disabled="@ocupado" @onclick="Cargar">@(ocupado?"Actualizando…":"Actualizar")</button>
+    </header>
+    @if(error!=null){<p class="alert alert-warning" role="alert">@error</p>}
+    @if(datos!=null)
+    {
+        <section class="avance">
+            <div><strong>@porcentaje.ToString("0.00") %</strong> de gestiones incorporadas</div>
+            <progress max="100" value="@porcentaje.ToString(System.Globalization.CultureInfo.InvariantCulture)" aria-label="Avance de incorporación"></progress>
+            <div class="totales"><span><b>@N(incorporadas) de @N(total)</b> gestiones</span>
+                <span><b>@N(total-incorporadas)</b> por incorporar</span>
+                <span><b>@N(datos.Count(c=>c.Completa())) de @N(datos.Count(c=>c.Identificada()))</b> causas incorporadas</span>
+            </div>
+        </section>
+        <div class="indicadores" aria-label="Filtrar por estado">
+            @foreach(var f in filtros)
+            {
+                <button class="tarjeta" aria-pressed="@(f==activo?"true":"false")" @onclick="()=>Filtrar(f)">
+                    <span>@f</span>
+                    <strong>@N(conteos[f])</strong>
+                    <span>@(PorGestion(f)?"gestiones":"causas")</span>
+                </button>
+            }
+        </div>
+        <p class="nota">Los filtros pueden coincidir. Una gestión sin resultado y sin ejecución puede estar pendiente sin bloquear la incorporación.</p>
+        <div class="barra">
+            <div><h2>@activo</h2><span role="status">@N(filtrados.Sum(c=>PorGestion(activo)?Visibles(c).Count():1)) @(PorGestion(activo)?"gestiones":"causas")</span></div>
+            <label>Buscar por ROL o tribunal
+                <input type="search" placeholder="Ej. 10736-26" @bind="busqueda" @bind:event="oninput" @bind:after="Aplicar" />
+            </label>
+            <button @onclick="Limpiar">Limpiar filtros</button>
+        </div>
+        @if(filtrados.Length==0){<p class="vacio">Sin coincidencias para esta selección.</p>}
+        else
+        {
+            <div class="listado">
+            <table>
+                <thead><tr><th>ROL / Tribunal</th><th>Estado</th><th>Gestiones</th><th>Acción</th></tr></thead>
+                <tbody>
+                @foreach(var c in filtrados.Skip(pagina*Tam).Take(Tam))
+                {
+                    <tr @key="c">
+                        <td><b>@(c.Rit??"Sin ROL")</b><br />@c.Tribunal</td>
+                        <td><strong class="@(c.Completa() || c.Lista()?"ok":"")">@c.Estado</strong>
+                            @if(c.Motivo!=null){<div class="alerta">@c.Motivo</div>}
+                            @if(c.Gestiones.Any(g=>g.FechaInvalida())){<div class="alerta">Fechas por revisar: @c.Gestiones.Count(g=>g.FechaInvalida())</div>}
+                        </td>
+                        <td><button class="detalle" @onclick="()=>abierto=abierto==c?null:c" aria-expanded="@(abierto==c?"true":"false")">
+                            @(abierto==c?"Ocultar":"Ver") @Visibles(c).Count() de @c.Gestiones.Length
+                        </button></td>
+                        <td>
+                            @if(c.CausaId is Guid id){<a href="@($"/causas/{id}/historial")">Ver historial</a>}
+                            else if(c.PuedeAbrir && c.PuedeRevisar)
+                            {
+                                <AuthorizeView Policy="DiligenciasGestion">
+                                    <Authorized><a href="@(Ruta(c)+"&previa=true")">@(c.Lista()?"Vista previa":"Revisar bloqueo")</a></Authorized>
+                                    <NotAuthorized><a href="@Ruta(c)">Ver clasificación</a></NotAuthorized>
+                                </AuthorizeView>
+                            }
+                            else if(c.PuedeAbrir){<a href="@Ruta(c)">@(c.RutPendiente?"Completar RUT":"Clasificar")</a>}
+                            else {<span>Revisar origen · fila @c.Gestiones[0].Fila</span>}
+                        </td>
+                    </tr>
+                    @if(abierto==c)
+                    {
+                        <tr><td colspan="4" class="abierto">
+                        @foreach(var g in Visibles(c))
+                        {
+                            <div class="gestion">
+                                <b>Fila @g.Fila · @g.Diligencia</b>
+                                <span>Encargo @Fecha(g.Encargo)</span>
+                                <span class="@(g.FechaInvalida()?"alerta":"")">Ejecución @Fecha(g.Ejecucion)</span>
+                                <span>@(g.SinResultado()?"Sin resultado":g.Resultado)</span>
+                            </div>
+                        }
+                        </td></tr>
+                    }
+                }
+                </tbody>
+            </table>
+            </div>
+            <footer><button disabled="@(pagina==0)" @onclick="()=>Cambiar(-1)">Anterior</button>
+                <span>Página @(pagina+1) de @((filtrados.Length+Tam-1)/Tam)</span>
+                <button disabled="@((pagina+1)*Tam>=filtrados.Length)" @onclick="()=>Cambiar(1)">Siguiente</button>
+            </footer>
+        }
+    }
+</section>
+
+@code {
+    const int Tam=12;
+    const string Todos="Todas las gestiones", Pendientes="Por clasificar", Rut="RUT pendientes",
+        Fechas="Fechas inconsistentes", Sin="Sin resultado", Listas="Listas para incorporar",
+        Hechas="Incorporadas", Origen="Sin ROL o tribunal", Revisar="Otras revisiones";
+    readonly string[] filtros=[Todos,Pendientes,Rut,Fechas,Sin,Listas,Hechas,Origen,Revisar];
+    readonly Dictionary<string,int> conteos=new();
+    GrupoMigracion[]? datos;
+    GrupoMigracion[] filtrados=[];
+    GrupoMigracion? abierto;
+    string activo=Todos,busqueda="",actualizacion="";
+    string? error;
+    bool ocupado;
+    int pagina,total,incorporadas;
+    decimal porcentaje=>total==0?0:100m*incorporadas/total;
+    static string N(int n)=>n.ToString("N0",System.Globalization.CultureInfo.GetCultureInfo("es-CL"));
+    static string Fecha(DateTime? fecha)=>fecha?.ToString("dd-MM-yyyy")??"sin fecha";
+    static string Ruta(GrupoMigracion c)=>$"/carga-patricio?rit={Uri.EscapeDataString(c.Rit!)}&tribunal={c.TribunalId}";
+    static bool PorGestion(string f)=> f is Todos or Fechas or Sin or Origen;
+    static IEnumerable<DetalleMigracion> Mostrar(GrupoMigracion c,string f)=>f switch {
+        Fechas=>c.Gestiones.Where(g=>g.FechaInvalida() && !g.Incorporada),
+        Sin=>c.Gestiones.Where(g=>g.SinResultado()),
+        Origen when c.Identificada()=>Array.Empty<DetalleMigracion>(),
+        _=>c.Gestiones
+    };
+    IEnumerable<DetalleMigracion> Visibles(GrupoMigracion c)=>Mostrar(c,activo);
+    static bool Incluye(GrupoMigracion c,string f)=>f switch {
+        Pendientes=>c.Pendiente(),
+        Rut=>c.RutPendiente && !c.Completa() && c.Identificada(),
+        Listas=>c.Lista(),
+        Hechas=>c.Completa(),
+        Revisar=>c.Estado.StartsWith("Revisar",StringComparison.Ordinal),
+        _=>Mostrar(c,f).Any()
+    };
+    void Cambiar(int paso){pagina+=paso;abierto=null;}
+    void Limpiar(){busqueda="";Filtrar(Todos);}
+    void Filtrar(string filtro){activo=filtro;Aplicar();}
+    void Aplicar()
+    {
+        pagina=0;abierto=null;
+        var q=busqueda.Trim();
+        filtrados=datos!.Where(c=>Incluye(c,activo) && (q=="" ||
+            c.Rit?.Contains(q,StringComparison.OrdinalIgnoreCase)==true ||
+            c.Tribunal.Contains(q,StringComparison.OrdinalIgnoreCase)))
+            .OrderByDescending(c=>Visibles(c).Count()).ThenBy(c=>c.Rit).ThenBy(c=>c.Tribunal).ToArray();
+    }
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if(firstRender){await Cargar();StateHasChanged();}
+    }
+    async Task Cargar()
+    {
+        if(ocupado)return;
+        ocupado=true;error=null;
+        try
+        {
+            datos=await Api.GetAsync<GrupoMigracion[]>("api/carga-patricio/panel")??throw new HttpRequestException();
+            total=datos.Sum(c=>c.Gestiones.Length);
+            incorporadas=datos.Sum(c=>c.Gestiones.Count(g=>g.Incorporada));
+            foreach(var f in filtros)
+                conteos[f]=PorGestion(f)?datos.Sum(c=>Mostrar(c,f).Count()):datos.Count(c=>Incluye(c,f));
+            actualizacion=$"Actualizado a las {DateTime.Now:HH:mm:ss}";
+            Aplicar();
+        }
+        catch(Exception ex) when(ex is HttpRequestException or TaskCanceledException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        {
+            datos=null;filtrados=[];abierto=null;
+            error="No se pudo consultar la carga. Comprueba la sesión y el acceso al receptor.";
+        }
+        finally{ocupado=false;}
+    }
+}

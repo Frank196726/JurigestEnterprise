@@ -48,6 +48,41 @@
     </div>
 }
 
+@if (avisoCarga != null)
+{
+    <div class="alert alert-warning" role="status">@avisoCarga</div>
+}
+@foreach (var item in pendientes)
+{
+    var ruta = $"/carga-patricio?rit={Uri.EscapeDataString(item.Rit)}&tribunal={item.TribunalId}";
+    <section class="alert @(item.Clasificada ? "alert-info" : "alert-warning") mb-2" role="status">
+        <strong>@item.Rit · @item.Tribunal</strong>
+        @if (item.Clasificada)
+        {
+            <p>Clasificación completa · @item.Gestiones @(item.Gestiones == 1 ? "gestión pendiente" : "gestiones pendientes") de incorporación</p>
+            <AuthorizeView Policy="DiligenciasGestion">
+                <Authorized>
+                    <a class="btn btn-primary" href="@(ruta + "&previa=true")">Incorporar a Jurigest</a>
+                    <small class="d-block mt-2">Revisa la vista previa antes de confirmar.</small>
+                </Authorized>
+                <NotAuthorized>
+                    <a class="btn btn-outline-primary" href="@ruta">Ver clasificación</a>
+                    <p>La incorporación requiere permiso para gestionar diligencias.</p>
+                </NotAuthorized>
+            </AuthorizeView>
+        }
+        else
+        {
+            <p>Importación pendiente de incorporación · @item.Gestiones @(item.Gestiones == 1 ? "gestión" : "gestiones")</p>
+            @if (item.Faltantes.Length > 0)
+            {
+                <p>Falta completar RUT de @string.Join(" y ", item.Faltantes).</p>
+            }
+            <a class="btn btn-primary" href="@ruta">Completar clasificación</a>
+        }
+    </section>
+}
+
 @if (causas.Count > 1)
 {
     <div class="alert alert-info mb-0">
@@ -264,7 +299,7 @@
         </div>
     </div>
 }
-else if (busquedaRealizada && !buscando)
+else if (busquedaRealizada && !buscando && pendientes.Length == 0 && avisoCarga == null)
 {
     <AuthorizeView Policy="CausasEscritura">
         <div>
@@ -292,6 +327,9 @@ private bool busquedaInicialEjecutada;
 
     private bool buscando;
     private bool busquedaRealizada;
+
+    private PendienteRol[] pendientes = [];
+    private string? avisoCarga;
     private bool cargandoDiligencias;
 
     private string? mensaje;
@@ -316,8 +354,9 @@ private bool busquedaInicialEjecutada;
     // Solo cuentan como ocupados los tribunales donde está exactamente este ROL.
     private string UrlMismoRolEnOtroTribunal(CausaResponse actual) =>
         $"/causas/nueva?rit={Uri.EscapeDataString(actual.Rit)}" +
-        string.Concat(causas.Where(x => x.Rit == actual.Rit)
-            .Select(x => $"&tribunalActual={Uri.EscapeDataString(x.Tribunal)}"));
+        string.Concat(causas.Where(x => x.Rit == actual.Rit).Select(x => x.Tribunal)
+            .Concat(pendientes.Where(x => x.Rit == actual.Rit).Select(x => x.Tribunal))
+            .Distinct().Select(t => $"&tribunalActual={Uri.EscapeDataString(t)}"));
 
     private List<DiligenciaResponse> diligencias = new();
 
@@ -349,6 +388,8 @@ private bool busquedaInicialEjecutada;
         mensaje = null;
         causa = null;
         causas.Clear();
+        pendientes = [];
+        avisoCarga = null;
 
         diligencias.Clear();
 
@@ -373,7 +414,23 @@ private bool busquedaInicialEjecutada;
             causas = await Api.GetAsync<List<CausaResponse>>(
                 $"api/Causas/rit/{Uri.EscapeDataString(rit.Trim())}/causas?cualquierLetra=true") ?? new();
 
+            try
+            {
+                pendientes = await Api.GetAsync<PendienteRol[]>(
+                    $"api/carga-patricio/pendientes?rit={Uri.EscapeDataString(rit)}")
+                    ?? throw new HttpRequestException();
+            }
+            catch (HttpRequestException ex) when (ex.StatusCode == System.Net.HttpStatusCode.Forbidden)
+            {
+                // La carga pertenece a otro receptor o requiere permisos de escritura.
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+            {
+                avisoCarga = "No se pudo verificar la importación. Reintenta la búsqueda antes de crear un ROL.";
+            }
+
             busquedaRealizada = true;
+            if (causas.Count == 0 && (pendientes.Length > 0 || avisoCarga != null)) return;
 
             if (causas.Count == 0)
             {

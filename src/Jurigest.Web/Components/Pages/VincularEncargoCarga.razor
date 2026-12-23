@@ -1,0 +1,78 @@
+@using Jurigest.Domain.Judicial
+@using Jurigest.Web.Security
+@inject IJurigestApiClient Api
+
+@foreach(var fila in Caso.Vinculables!)
+{
+    <div class="border rounded p-2 my-2" @key="fila.Texto">
+        <b>@fila.Texto · @fila.Cantidad @(fila.Cantidad==1?"gestión":"gestiones")</b>
+        @if(fila.Destino is {} actual)
+        {
+            <div>Vinculado a @actual.Nombre (tipo @actual.Codigo)</div>
+        }
+        @if(editando==null)
+        {
+            <button type="button" class="btn btn-outline-primary btn-sm" @onclick="()=>Editar(fila)">
+                @(fila.Destino==null?"Vincular al catálogo activo":"Cambiar vínculo")
+            </button>
+        }
+        else if(editando==fila)
+        {
+            <p>Solo se aplicará a estas gestiones de @Caso.Clave.Rit. Se conservará el texto original.</p>
+            <label>Encargo del catálogo activo
+                <select class="form-select" disabled="@ocupado" @bind="elegido">
+                    <option value="">Selecciona un encargo</option>
+                    @foreach(var opcion in Caso.Opciones!)
+                    {
+                        <option value="@opcion.Id">@opcion.Nombre (tipo @opcion.Codigo)</option>
+                    }
+                </select>
+            </label>
+            @if(Caso.Opciones!.Length==0){<p>No hay encargos activos con tipo válido. Revisa el catálogo en Administración.</p>}
+            @if(error!=null){<p class="text-danger" role="alert">@error</p>}
+            <div class="mt-2">
+                <button type="button" class="btn btn-primary btn-sm" disabled="@(ocupado || elegido==null || elegido==fila.Destino?.Id)" @onclick="Guardar">Guardar vínculo y volver a validar</button>
+                <button type="button" class="btn btn-outline-secondary btn-sm" disabled="@ocupado" @onclick="()=>Editar(null)">Cancelar</button>
+            </div>
+        }
+    </div>
+}
+@code {
+    [Parameter,EditorRequired] public VistaCarga Caso {get;set;}=default!;
+    [Parameter] public EventCallback<bool> EnEdicion {get;set;}
+    [Parameter] public EventCallback Guardado {get;set;}
+    EncargoOrigen? editando;
+    Guid? elegido;
+    bool ocupado;
+    string? error;
+    Task Editar(EncargoOrigen? fila)
+    {
+        editando=fila;
+        elegido=fila?.Destino?.Id;
+        error=null;
+        return EnEdicion.InvokeAsync(fila!=null);
+    }
+    async Task Guardar()
+    {
+        if(ocupado || editando==null || Caso.Opciones!.SingleOrDefault(o=>o.Id==elegido) is not {} destino)return;
+        ocupado=true;
+        error=null;
+        try
+        {
+            using var body=JsonContent.Create(new VincularCarga(Caso.Clave,editando.Texto,editando.UltimoId,destino));
+            using var res=await Api.PostAsync("/api/carga-patricio/vincular-encargo",body);
+            if(res.StatusCode==System.Net.HttpStatusCode.Conflict)
+            {
+                error="La causa o el catálogo cambió. Cancela y genera otra vista previa.";
+                return;
+            }
+            res.EnsureSuccessStatusCode();
+            await Guardado.InvokeAsync();
+        }
+        catch(Exception ex) when(ex is HttpRequestException or OperationCanceledException)
+        {
+            error="No se pudo verificar el vínculo. Revisa tu conexión y tus permisos y vuelve a consultar la causa.";
+        }
+        finally { ocupado=false; }
+    }
+}

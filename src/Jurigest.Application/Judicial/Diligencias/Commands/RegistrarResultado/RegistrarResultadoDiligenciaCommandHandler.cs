@@ -65,7 +65,7 @@ public sealed class RegistrarResultadoDiligenciaCommandHandler
         }
 
         var esBusquedaCompatible = diligenciaRealizada.CodigoTipoDiligencia == 112 &&
-            ((int)diligencia.Tipo == 1 || ((int)diligencia.Tipo >= 105 && (int)diligencia.Tipo <= 112));
+            ((int)diligencia.Tipo == 1 || diligencia.Tipo == Jurigest.Domain.Judicial.Enums.TipoDiligencia.NuevoDomicilio || ((int)diligencia.Tipo >= 105 && (int)diligencia.Tipo <= 112));
         if (diligenciaRealizada.CodigoTipoDiligencia !=
             (int)diligencia.Tipo && !esBusquedaCompatible)
         {
