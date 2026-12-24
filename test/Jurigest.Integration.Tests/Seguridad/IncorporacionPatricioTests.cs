@@ -307,6 +307,40 @@ public sealed class IncorporacionPatricioTests
                 Assert.Null(guardada.RutRepresentanteLegal);
                 Assert.Equal(i,guardada.Avales.Count);
             }
+            for(int j=0;j<13;j++)
+            {
+                var datos=JsonSerializer.Serialize(new[]{"Patricio E Bobadilla Cornejo",j==0?ana.Nombre:textos[j%2],
+                    j==0?"12.345.678-5":"33.333.333-3","Calle 1","Comuna","C-8-26","28° Juzgado Civil de Santiago","Prueba / Empresa","Prueba",
+                    "01-10-2026","Sin fecha ejecución","Encargo de prueba","",""});
+                var id=$"VINC-{j}";
+                await db.Database.ExecuteSqlInterpolatedAsync($"""
+                    INSERT dbo.JurigestCargaHistorial(IdGestion,Receptor,Lote,Fila,Datos,RolNormalizado)
+                    VALUES({id},'Patricio E Bobadilla Cornejo',NEWID(),1,{datos},'C-8-26')
+                    """);
+            }
+            var casoV=Assert.Single(Assert.IsType<CasoCarga[]>(Assert.IsType<OkObjectResult>(await api.Listar(default)).Value),x=>x.Rit=="C-8-26");
+            var solicitudV=new ClasificarCarga(tribunal,"C-8-26",casoV.VersionOrigen,0,
+                [new("123456785",ClasificarCarga.AvalVinculado),new("333333333","Principal","Juridica",Separacion:separacion)]);
+            var sinVinculo=solicitudV with {Personas=[new("123456785","Aval","Natural"),solicitudV.Personas[1]]};
+            Assert.IsType<BadRequestObjectResult>(await api.Guardar(sinVinculo,default));
+            var distinto=separacion with {Avales=[ana with {Nombre="Otra persona"}],Representante=ana with {Nombre="Otra persona"}};
+            Assert.IsType<BadRequestObjectResult>(await api.Guardar(solicitudV with {Personas=[
+                solicitudV.Personas[0],solicitudV.Personas[1] with {Separacion=distinto}]},default));
+            Assert.IsType<NoContentResult>(await api.Guardar(solicitudV,default));
+            var vistaV=await Pre(new ClaveCarga(tribunal,"C-8-26",1,casoV.VersionOrigen));
+            var resumenV=Assert.Single(vistaV.Casos);
+            Assert.Null(resumenV.Bloqueo);
+            Assert.Equal(2,resumenV.Personas);
+            Assert.Equal(13,resumenV.Gestiones);
+            Assert.IsType<OkObjectResult>(await api.Confirmar(new(vistaV.Ticket),default));
+            db.ChangeTracker.Clear();
+            var causaV=await db.Causas.Include(x=>x.Demandados).ThenInclude(x=>x.Avales).SingleAsync(x=>x.Rit=="C-8-26");
+            var empresaV=Assert.Single(causaV.Demandados);
+            var avalV=Assert.Single(empresaV.Avales);
+            Assert.Equal(empresaV.RutRepresentanteLegal,avalV.Rut);
+            Assert.Equal(7,await db.Diligencias.CountAsync(x=>EF.Property<Guid?>(x,"PersonaNotificadaId")==avalV.Id));
+            Assert.Equal(6,await db.Diligencias.CountAsync(x=>EF.Property<Guid?>(x,"PersonaNotificadaId")==empresaV.Id));
+            Assert.Equal(13,await db.Database.SqlQueryRaw<int>("SELECT COUNT(*) AS [Value] FROM dbo.JurigestVinculoHistorico WHERE Rit='C-8-26'").SingleAsync());
         }
         finally
         {

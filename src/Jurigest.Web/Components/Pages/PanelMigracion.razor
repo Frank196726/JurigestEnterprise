@@ -5,13 +5,15 @@
 @using Jurigest.Domain.Judicial
 @using Jurigest.Web.Security
 @inject IJurigestApiClient Api
+@inject ILogger<PanelMigracion> Registro
+@implements IDisposable
 
 <PageTitle>Panel de migración | Jurigest</PageTitle>
 <section class="migracion">
     <header>
         <div><small>IMPORTACIÓN · PATRICIO BOBADILLA</small>
             <h1>Panel de migración</h1>
-            <span>Gestiones cargadas desde Excel · @actualizacion</span>
+            <span>Gestiones cargadas desde Excel · @actualizacion · Actualización automática cada 30 s</span>
         </div>
         <button class="accion" disabled="@ocupado" @onclick="Cargar">@(ocupado?"Actualizando…":"Actualizar")</button>
     </header>
@@ -149,26 +151,71 @@
     }
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
-        if(firstRender){await Cargar();StateHasChanged();}
+        if(!firstRender)return;
+        await Cargar();
+        if(fin.IsCancellationRequested)return;
+        StateHasChanged();
+        _ = ActualizarPeriodicamente(fin.Token);
+    }
+    readonly CancellationTokenSource fin = new();
+    public void Dispose()
+    {
+        fin.Cancel();
+        fin.Dispose();
+    }
+    async Task ActualizarPeriodicamente(CancellationToken token)
+    {
+        using var reloj = new PeriodicTimer(TimeSpan.FromSeconds(30));
+        try
+        {
+            while(await reloj.WaitForNextTickAsync(token))
+            {
+                if(token.IsCancellationRequested)return;
+                await Cargar();
+                if(!token.IsCancellationRequested)StateHasChanged();
+            }
+        }
+        catch(OperationCanceledException) when(token.IsCancellationRequested) {}
+        catch(Exception ex)
+        {
+            Registro.LogError(ex,"Se interrumpió la actualización del panel de migración");
+            if(!token.IsCancellationRequested)
+            {
+                error="Actualización automática detenida. Vuelve a abrir el panel.";
+                StateHasChanged();
+            }
+        }
     }
     async Task Cargar()
     {
-        if(ocupado)return;
+        if(ocupado || fin.IsCancellationRequested)return;
         ocupado=true;error=null;
         try
         {
-            datos=await Api.GetAsync<GrupoMigracion[]>("api/carga-patricio/panel")??throw new HttpRequestException();
+            datos=await Api.GetAsync<GrupoMigracion[]>("api/carga-patricio/panel",fin.Token)??throw new HttpRequestException();
             total=datos.Sum(c=>c.Gestiones.Length);
             incorporadas=datos.Sum(c=>c.Gestiones.Count(g=>g.Incorporada));
             foreach(var f in filtros)
                 conteos[f]=PorGestion(f)?datos.Sum(c=>Mostrar(c,f).Count()):datos.Count(c=>Incluye(c,f));
             actualizacion=$"Actualizado a las {DateTime.Now:HH:mm:ss}";
+            var previo=abierto;
+            var indice=pagina;
             Aplicar();
+            pagina=Math.Min(indice,Math.Max(0,(filtrados.Length-1)/Tam));
+            if(previo!=null)
+            {
+                abierto=filtrados.FirstOrDefault(g=>g.TribunalId==previo.TribunalId && g.Rit==previo.Rit &&
+                    (g.Identificada() || g.Gestiones.FirstOrDefault()?.IdGestion==previo.Gestiones.FirstOrDefault()?.IdGestion));
+                if(abierto!=null)pagina=Array.IndexOf(filtrados,abierto)/Tam;
+            }
         }
-        catch(Exception ex) when(ex is HttpRequestException or TaskCanceledException or UnauthorizedAccessException or System.Text.Json.JsonException)
+        catch(OperationCanceledException) when(fin.IsCancellationRequested) {} catch(Exception ex)
         {
-            datos=null;filtrados=[];abierto=null;
-            error="No se pudo consultar la carga. Comprueba la sesión y el acceso al receptor.";
+            if(fin.IsCancellationRequested)return;
+            Registro.LogError(ex,"Error al actualizar el panel de migración");
+            if(ex is UnauthorizedAccessException || ex is HttpRequestException {StatusCode:System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden})
+            { datos=null;filtrados=[];abierto=null;actualizacion=""; }
+            error=(datos==null?"":"Se conserva la última lectura. ")+"No se pudo consultar la carga. Comprueba la sesión y el acceso al receptor.";
         }
         finally{ocupado=false;}
     }

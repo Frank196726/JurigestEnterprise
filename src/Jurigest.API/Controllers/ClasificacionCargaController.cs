@@ -158,6 +158,8 @@ public sealed class ClasificacionCargaController(JurigestDbContext db, AccesoRec
         foreach(var p in solicitud.Personas)
         {
             var nombres=filas.Where(x=>x.Rut==p.Rut).Select(x=>x.NombreNotificado).Distinct().ToArray();
+            if(!solicitud.VinculoValido(p,nombres))
+                return BadRequest("El nombre o RUT del notificado no coincide con el aval de la separación.");
             if(p.Separacion is {} s && !s.Cubre(nombres) || p.Separacion==null && SeparacionCarga.Requiere(nombres))
                 return BadRequest("Confirma la separación de los textos originales.");
         }

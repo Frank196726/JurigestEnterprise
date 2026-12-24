@@ -112,7 +112,7 @@ internal sealed class IncorporacionPatricio(JurigestDbContext db)
                 if(pendientes.FirstOrDefault(p=>p.Destino==null) is {} falta)
                     throw new ArgumentException($"Falta vincular el encargo «{falta.Texto}» al catálogo activo.");
                 var caso=Construir(k,filas,personas,locales,receptor.Nombre);
-                resumen=resumen with {Personas=personas.Length+personas.Sum(p=>p.Separacion?.Avales.Length??0),Encargos=string.Join(" · ",filas.GroupBy(x=>x.Diligencia)
+                resumen=resumen with {Personas=personas.Count(p=>p.Calidad!=ClasificarCarga.AvalVinculado)+personas.Sum(p=>p.Separacion?.Avales.Length??0),Encargos=string.Join(" · ",filas.GroupBy(x=>x.Diligencia)
                     .Select(x=>$"{x.Key} (tipo {locales[Normalizar(x.Key)]}) × {x.Count()}"))};
                 lote.Add(new(resumen,caso,filas));
             }
@@ -134,7 +134,7 @@ internal sealed class IncorporacionPatricio(JurigestDbContext db)
         var solicitud=new ClasificarCarga(k.TribunalId,k.Rit,k.VersionOrigen,k.Revision,personas);
         if(solicitud.Validar(filas.Select(x=>x.Rut)) is string error) throw new ArgumentException(error);
         if(personas.Count(p=>p.Calidad=="Principal")!=1 || personas.Any(p=>p.Calidad=="Pendiente" ||
-            (p.Calidad!="Otro" && p.Tipo==null) || p.Tipo=="Juridica" && p.Representante==null && p.Separacion==null))
+            (p.Calidad!="Otro" && p.Calidad!=ClasificarCarga.AvalVinculado && p.Tipo==null) || p.Tipo=="Juridica" && p.Representante==null && p.Separacion==null))
             throw new ArgumentException("Completa principal, calidades, tipos de persona y representación legal.");
         var causa=new Causa(k.Rit,g.Tribunal,g.Caratula,filas.Min(x=>x.FechaEncargo)!.Value);
         causa.AsignarTipoCausa(g.TipoCausaId.Value,k.Rit[2..],k.Rit[..1]);
@@ -142,6 +142,13 @@ internal sealed class IncorporacionPatricio(JurigestDbContext db)
         foreach(var p in personas.OrderByDescending(x=>x.Calidad=="Principal"))
         {
             var nombres=filas.Where(x=>x.Rut==p.Rut).Select(x=>x.NombreNotificado).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            if(p.Calidad==ClasificarCarga.AvalVinculado)
+            {
+                if(!solicitud.VinculoValido(p,nombres) || principal==null ||
+                   principal.Avales.Count(a=>a.Rut==CalidadNotificado.Canonico(p.Rut))!=1)
+                    throw new ArgumentException("El notificado debe coincidir con un único aval ya registrado.");
+                continue;
+            }
             if(p.Separacion is {} s)
             {
                 if(!s.Cubre(nombres)) throw new ArgumentException("Revisa la asignación de las gestiones de origen.");
@@ -192,6 +199,9 @@ internal sealed class IncorporacionPatricio(JurigestDbContext db)
                 var rut=CalidadNotificado.Canonico(destino?.Rut??x.Rut);
                 var parte=c.Demandados.SingleOrDefault(p=>p.Rut==rut)?.Id ??
                     c.Demandados.SelectMany(p=>p.Avales).SingleOrDefault(p=>p.Rut==rut)?.Id;
+                if(decisiones[x.Rut].Calidad==ClasificarCarga.AvalVinculado &&
+                    (parte==null || !c.Demandados.SelectMany(p=>p.Avales).Any(av=>av.Id==parte && av.Rut==rut)))
+                    throw new InvalidOperationException("No se encontró el aval vinculado para la gestión.");
                 var e=db.Entry(d);
                 e.Property("PersonaNotificadaId").CurrentValue=parte;
                 e.Property("NombreNotificado").CurrentValue=destino?.Nombre.Trim()??Nombre(x.NombreNotificado);

@@ -13,14 +13,48 @@ public sealed record CalidadNotificado(string Rut, string Calidad,
 }
 public sealed record ClasificarCarga(Guid TribunalId, string Rit, long VersionOrigen, int Revision, CalidadNotificado[] Personas)
 {
+    public const string AvalVinculado = "AvalVinculado";
+
+    public static bool CoincideAval(SeparacionCarga separacion, string rut, string[] nombres)
+    {
+        if(nombres.Length!=1 || string.IsNullOrWhiteSpace(nombres[0]) ||
+           SeparacionCarga.Requiere(nombres)) return false;
+        try
+        {
+            var id=CalidadNotificado.Canonico(rut);
+            if(id==null) return false;
+            var coincidencias=separacion.Avales.Where(a=>CalidadNotificado.Canonico(a.Rut)==id).ToArray();
+            return coincidencias.Length==1 && SeparacionCarga.Igual(coincidencias[0].Nombre,nombres[0]);
+        }
+        catch(ArgumentException){return false;}
+    }
+
+    public bool VinculoValido(CalidadNotificado persona,string[] nombres) =>
+        persona.Calidad!=AvalVinculado || Personas.Any(p=>p.Calidad=="Principal" &&
+            p.Separacion is {} sep && CoincideAval(sep,persona.Rut,nombres));
+
     public string? Validar(IEnumerable<string> esperados, bool permitirRutPendiente=false)
     {
         if (Personas is not { Length: > 0 } || Personas.Any(p => p is null ||
-            p.Calidad is not ("Pendiente" or "Principal" or "Demandado" or "Aval" or "Otro")))
+            p.Calidad is not ("Pendiente" or "Principal" or "Demandado" or "Aval" or AvalVinculado or "Otro")))
             return "Revisa la calidad de cada notificado.";
         var ruts = Personas.Select(p => p.Rut).ToHashSet();
         if (ruts.Count != Personas.Length || !ruts.SetEquals(esperados))
             return "La lista de notificados cambió o contiene duplicados.";
+        var vinculados = new HashSet<string>();
+        foreach(var p in Personas.Where(x=>x.Calidad==AvalVinculado))
+        {
+            try
+            {
+                var id=CalidadNotificado.Canonico(p.Rut);
+                if(id==null || !vinculados.Add(id) || p.Separacion!=null || p.Tipo!=null ||
+                   p.Representante!=null || p.RutRepresentante!=null ||
+                   !Personas.Any(x=>x.Calidad=="Principal" && x.Separacion?.Avales is {} avales &&
+                       avales.Count(a=>a!=null && CalidadNotificado.Canonico(a.Rut)==id)==1))
+                    return "Revisa el vínculo con el aval de la separación.";
+            }
+            catch(ArgumentException){return "Revisa el RUT del aval vinculado.";}
+        }
         if (Personas.Any(x=>x.Separacion!=null))
         {
             try
@@ -28,6 +62,7 @@ public sealed record ClasificarCarga(Guid TribunalId, string Rit, long VersionOr
                 var identidades = new HashSet<string>();
                 foreach (var x in Personas)
                 {
+                    if (x.Calidad==AvalVinculado) continue;
                     if (x.Separacion is not {} s)
                     {
                         if (!identidades.Add(CalidadNotificado.Canonico(x.Rut)!)) return "RUT duplicado.";

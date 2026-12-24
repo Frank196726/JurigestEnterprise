@@ -5,6 +5,7 @@
 @using Jurigest.Domain.Judicial
 @using Jurigest.Web.Security
 @inject IJurigestApiClient Api
+@inject ILogger<ClasificacionCarga> Registro
 
 <PageTitle>Clasificar notificados | Jurigest</PageTitle>
 <section class="clasifica">
@@ -70,6 +71,29 @@
         </div>
         <p role="status">@(ocupado ? "Procesando…" : aviso)</p>
         <AuthorizeView Policy="DiligenciasGestion">
+            @if(actual==null && !Editando)
+            {
+                var propuestas=Filtrados().Where(PropuestaCarga.Candidata).Take(100).ToArray();
+                @if(propuestas.Length>0)
+                {
+                    <details class="revision">
+                        <summary>Revisar propuestas de demandado principal (@propuestas.Length)</summary>
+                        <p>Persona natural con un solo nombre registrado y apellido coincidente con la carátula. Marca solo las calidades verificadas. Hasta 100 por lote.</p>
+                        @foreach(var propuesta in propuestas)
+                        {
+                            var clave=Clave(propuesta);
+                            <label style="display:block;padding:6px" @key="clave">
+                                <input type="checkbox" checked="@revisadas.Contains(clave)"
+                                    @onchange="e=>MarcarPropuesta(clave,e)" />
+                                <b>@propuesta.Rit · @propuesta.Tribunal</b> · @propuesta.Personas[0].Nombres[0] · @propuesta.Caratulas[0]
+                            </label>
+                        }
+                        <button type="button" class="guardar" disabled="@(!propuestas.Any(x=>revisadas.Contains(Clave(x))))"
+                            @onclick="()=>GuardarPropuestas(propuestas)">Guardar revisadas y preparar vista previa (@propuestas.Count(x=>revisadas.Contains(Clave(x))))</button>
+                    </details>
+                }
+            }
+            @if(resumenLote.Length>0){<p role="status">@resumenLote</p>}
             <div class="barra">
                 <button disabled="@(Editando || !Filtrados().Any(Elegible))" @onclick="Seleccionar">Seleccionar clasificadas del filtro</button>
                 <button disabled="@(Editando || seleccion.Count==0)" @onclick="()=>seleccion.Clear()">Limpiar selección</button>
@@ -182,6 +206,7 @@
                         @foreach(var texto in p.Nombres){<p>@texto</p>}
                         continue;
                     }
+                    var coincideAval=separadas.Values.Any(sepActual=>ClasificarCarga.CoincideAval(sepActual,p.Rut,p.Nombres));
                     <div class="persona">
                         <div><b>@string.Join(" / ",p.Nombres)</b><br/>RUT @p.Rut
                         @if(p.Nombres.Length > 1){ <strong> · Revisar variantes del nombre</strong> }</div>
@@ -189,10 +214,26 @@
                             <option value="Pendiente">Pendiente</option>
                             <option value="Principal">Demandado principal</option>
                             <option value="Demandado">Otro demandado</option>
-                            <option value="Aval">Aval solidario</option>
+                            @if(coincideAval){
+                                <option value="AvalVinculado">Vincular al aval existente</option>
+                            }
+                            @if(!coincideAval || eleccion[p.Rut]=="Aval"){
+                                <option value="Aval">Aval solidario</option>
+                            }
                             <option value="Otro">Otro notificado</option>
                         </select>
                     </div>
+                    @if(coincideAval)
+                    {
+                        <p role="status">
+                        @if(eleccion[p.Rut]==ClasificarCarga.AvalVinculado){
+                            <strong>Vínculo seleccionado. Al guardar, sus gestiones se asignarán al mismo aval sin duplicarlo.</strong>
+                        }else{
+                            <strong>El nombre y el RUT coinciden con un aval de la separación.</strong>
+                            <button type="button" class="guardar" @onclick="()=>VincularAval(p)">Vincular al aval existente</button>
+                        }
+                        </p>
+                    }
                     @if (eleccion[p.Rut] is "Principal" or "Demandado" or "Aval")
                     {
                         var info = datos[p.Rut];
@@ -420,6 +461,12 @@
     }
     Dictionary<string,Editor> editores=new();
     Dictionary<string,SeparacionCarga> separadas=new();
+    void VincularAval(PersonaCarga p)
+    {
+        if(!separadas.Values.Any(s=>ClasificarCarga.CoincideAval(s,p.Rut,p.Nombres)))return;
+        eleccion[p.Rut]=ClasificarCarga.AvalVinculado;
+        aviso="Vínculo seleccionado. Guarda la clasificación para confirmarlo.";
+    }
     void ConfirmarSeparacion(PersonaCarga p,Editor editor)
     {
         var sep=editor.Leer();
@@ -427,6 +474,8 @@
             [new(p.Rut,"Principal",sep.Representante == null ? "Natural" : "Juridica",Separacion:sep)]);
         if(prueba.Validar([p.Rut], permitirRutPendiente:true) is string error){editor.Error=error;return;}
         separadas[p.Rut]=sep;
+        foreach(var otra in actual.Personas.Where(x=>eleccion[x.Rut]==ClasificarCarga.AvalVinculado))
+            if(!ClasificarCarga.CoincideAval(sep,otra.Rut,otra.Nombres))eleccion[otra.Rut]="Pendiente";
         editores.Remove(p.Rut);
         aviso="Separación revisada. Guarda la clasificación para registrarla.";
     }
@@ -445,9 +494,9 @@
             (Coincide(c.Rit)||Coincide(c.Tribunal)||c.Caratulas.Any(Coincide)||c.Personas.Any(p=>Coincide(p.Rut)||p.Nombres.Any(Coincide) ||
                 p.Separacion is {} s && s.Avales.Append(s.Principal).Append(s.Representante).Any(a=>a!=null && (Coincide(a.Nombre)||Coincide(a.Rut))))));
     }
-    void Inicio()=>pagina=0;
+    void Inicio(){pagina=0;revisadas.Clear();}
     void Cerrar(){actual=null; editores.Clear();separadas.Clear(); aviso="";}
-    void Abrir(CasoCarga c){actual=c;editores.Clear();separadas=c.Personas.Where(p=>p.Separacion!=null).ToDictionary(p=>p.Rut,p=>p.Separacion!);datos=c.Personas.ToDictionary(p=>p.Rut,p=>Leer(p,c));eleccion=c.Personas.ToDictionary(p=>p.Rut,p=>p.Calidad);aviso="";}
+    void Abrir(CasoCarga c){revisadas.Clear();actual=c;editores.Clear();separadas=c.Personas.Where(p=>p.Separacion!=null).ToDictionary(p=>p.Rut,p=>p.Separacion!);datos=c.Personas.ToDictionary(p=>p.Rut,p=>Leer(p,c));eleccion=c.Personas.ToDictionary(p=>p.Rut,p=>p.Calidad);aviso="";}
     [SupplyParameterFromQuery(Name = "rit")] public string? RolInicial { get; set; }
     [SupplyParameterFromQuery(Name = "tribunal")] public Guid? TribunalInicial { get; set; }
 
@@ -481,10 +530,65 @@
         catch(HttpRequestException){aviso="No se pudo cargar el listado. Revisa tu acceso a este receptor y la conexión con la API.";}
         finally{ocupado=false;}
     }
+    readonly HashSet<ClaveCarga> revisadas=new();
+    string resumenLote="";
+    void MarcarPropuesta(ClaveCarga clave,ChangeEventArgs e)
+    {
+        if(e.Value is true) revisadas.Add(clave); else revisadas.Remove(clave);
+    }
+    async Task GuardarPropuestas(CasoCarga[] visibles)
+    {
+        if(ocupado || Editando || actual!=null || vista!=null)return;
+        var lote=visibles.Where(x=>revisadas.Contains(Clave(x)) && PropuestaCarga.Candidata(x)).Take(100).ToArray();
+        if(lote.Length==0)return;
+        ocupado=true;
+        var guardadas=new List<ClaveCarga>();
+        resumenLote="";
+        try
+        {
+            foreach(var caso in lote)
+            {
+                var persona=caso.Personas.Single();
+                var solicitud=new ClasificarCarga(caso.TribunalId,caso.Rit,caso.VersionOrigen,caso.Revision,
+                    [new(persona.Rut,"Principal","Natural")]);
+                if(solicitud.Validar([persona.Rut])!=null)break;
+                using var body=JsonContent.Create(solicitud);
+                using var respuesta=await Api.PutAsync(Ruta,body);
+                respuesta.EnsureSuccessStatusCode();
+                guardadas.Add(Clave(caso) with {Revision=caso.Revision+1});
+                resumenLote=$"Clasificaciones guardadas {guardadas.Count} de {lote.Length}";
+                StateHasChanged();
+            }
+        }
+        catch(Exception ex)
+        {
+            Registro.LogError(ex,"Carga detenida tras {Cantidad} clasificaciones",guardadas.Count);
+        }
+        finally { ocupado=false; revisadas.Clear(); }
+        casos=[];
+        await Cargar();
+        var aptas=casos.Where(x=>guardadas.Contains(Clave(x)) && Elegible(x)).Select(Clave).ToArray();
+        resumenLote=$"Guardadas {guardadas.Count} de {lote.Length}.";
+        if(guardadas.Count!=lote.Length || aptas.Length!=guardadas.Count)
+        {
+            resumenLote+=" Proceso detenido. Actualiza y revisa las clasificaciones antes de continuar.";
+            return;
+        }
+        await Previa(aptas);
+    }
     async Task Guardar(){
         if(actual is not {} c || ocupado || editores.Count>0) return;
         var peticion=new ClasificarCarga(c.TribunalId,c.Rit,c.VersionOrigen,c.Revision,
             c.Personas.Select(Decision).ToArray());
+        foreach(var original in c.Personas.Where(x=>!separadas.ContainsKey(x.Rut)))
+        {
+            if(separadas.Values.Any(s=>ClasificarCarga.CoincideAval(s,original.Rut,original.Nombres)) &&
+                eleccion[original.Rut]!=ClasificarCarga.AvalVinculado)
+            {
+                aviso=$"Selecciona Vincular al aval existente para {original.Nombres[0]} o revisa la separación.";
+                return;
+            }
+        }
         if(peticion.Validar(eleccion.Keys, permitirRutPendiente:true) is string error){aviso=error;return;}
         ocupado=true;
         try{
